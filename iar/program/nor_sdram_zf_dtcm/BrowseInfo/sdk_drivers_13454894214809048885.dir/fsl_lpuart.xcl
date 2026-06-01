@@ -1,169 +1,169 @@
-"D:\RT1604project\libraries\sdk\drives\fsl_lpuart.c"
+"C:\Users\Lly\Desktop\RT064Project\libraries\sdk\drives\fsl_lpuart.c"
 -std=c11
 -ferror-limit=0
 -fbracket-depth=512
 -fsigned-char
 -MD
 -MF
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\nor_sdram_zf_dtcm\BrowseInfo\sdk_drivers_13454894214809048885.dir\fsl_lpuart.pbi.dep
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\nor_sdram_zf_dtcm\BrowseInfo\sdk_drivers_13454894214809048885.dir\fsl_lpuart.pbi.dep
 -o
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\nor_sdram_zf_dtcm\BrowseInfo\sdk_drivers_13454894214809048885.dir\fsl_lpuart.pbi
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\nor_sdram_zf_dtcm\BrowseInfo\sdk_drivers_13454894214809048885.dir\fsl_lpuart.pbi
 -I
-D:\RT1604project\libraries\sdk\drives
+C:\Users\Lly\Desktop\RT064Project\libraries\sdk\drives
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\user\inc\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\user\inc
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\application\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\application
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\code\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\code
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\sdk\startup\iar\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\sdk\startup\iar
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\sdk\deceive\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\sdk\deceive
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\sdk\drives\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\sdk\drives
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\sdk\xip\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\sdk\xip
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\sdk\utilities\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\sdk\utilities
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\sdk\utilities\debug_console\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\sdk\utilities\debug_console
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\sdk\utilities\str\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\sdk\utilities\str
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\sdk\cmsis_drivers\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\sdk\cmsis_drivers
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\sdk\CMSIS\Include\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\sdk\CMSIS\Include
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\sdk\CMSIS\Driver\Include\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\sdk\CMSIS\Driver\Include
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\sdk\components\lists\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\sdk\components\lists
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\sdk\components\osa\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\sdk\components\osa
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\sdk\components\serial_manager\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\sdk\components\serial_manager
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\sdk\components\uart\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\sdk\components\uart
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\sdk\board\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\sdk\board
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\components\fatfs\source\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\components\fatfs\source
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\components\fatfs\source\fsl_sd_disk\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\components\fatfs\source\fsl_sd_disk
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\components\sdmmc\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\components\sdmmc
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\components\sdmmc\common\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\components\sdmmc\common
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\components\sdmmc\host\usdhc\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\components\sdmmc\host\usdhc
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\components\sdmmc\osa\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\components\sdmmc\osa
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\components\sdmmc\sd\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\components\sdmmc\sd
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\components\usb\device\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\components\usb\device
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\components\usb\include\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\components\usb\include
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\components\usb\phy\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\components\usb\phy
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\components\usb\usb_cdc_adapter\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\components\usb\usb_cdc_adapter
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\zf_common\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\zf_common
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\zf_driver\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\zf_driver
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\zf_device\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\zf_device
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\..\libraries\zf_components\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\..\libraries\zf_components
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\libraries\freertos\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\libraries\freertos
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\libraries\freertos\include\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\libraries\freertos\include
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\libraries\freertos\portable\IAR\ARM_CM4F\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\libraries\freertos\portable\IAR\ARM_CM4F
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\iar\program\..\..\Algorithm_Processor\
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\..\..\Algorithm_Processor
 -I
-D:\IAR\arm\inc\c\aarch32
+C:\Program Files\IAR Systems\Embedded Workbench 9.2\arm\inc\c\aarch32
 -I
-D:\IAR\arm\inc
+C:\Program Files\IAR Systems\Embedded Workbench 9.2\arm\inc
 -I
-D:\IAR\arm\inc\c
+C:\Program Files\IAR Systems\Embedded Workbench 9.2\arm\inc\c
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\user\inc
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\user\inc
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\application
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\application
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\code
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\code
 -I
-D:\RT1604project\libraries\sdk\startup\iar
+C:\Users\Lly\Desktop\RT064Project\libraries\sdk\startup\iar
 -I
-D:\RT1604project\libraries\sdk\deceive
+C:\Users\Lly\Desktop\RT064Project\libraries\sdk\deceive
 -I
-D:\RT1604project\libraries\sdk\drives
+C:\Users\Lly\Desktop\RT064Project\libraries\sdk\drives
 -I
-D:\RT1604project\libraries\sdk\xip
+C:\Users\Lly\Desktop\RT064Project\libraries\sdk\xip
 -I
-D:\RT1604project\libraries\sdk\utilities
+C:\Users\Lly\Desktop\RT064Project\libraries\sdk\utilities
 -I
-D:\RT1604project\libraries\sdk\utilities\debug_console
+C:\Users\Lly\Desktop\RT064Project\libraries\sdk\utilities\debug_console
 -I
-D:\RT1604project\libraries\sdk\utilities\str
+C:\Users\Lly\Desktop\RT064Project\libraries\sdk\utilities\str
 -I
-D:\RT1604project\libraries\sdk\cmsis_drivers
+C:\Users\Lly\Desktop\RT064Project\libraries\sdk\cmsis_drivers
 -I
-D:\RT1604project\libraries\sdk\CMSIS\Include
+C:\Users\Lly\Desktop\RT064Project\libraries\sdk\CMSIS\Include
 -I
-D:\RT1604project\libraries\sdk\CMSIS\Driver\Include
+C:\Users\Lly\Desktop\RT064Project\libraries\sdk\CMSIS\Driver\Include
 -I
-D:\RT1604project\libraries\sdk\components\lists
+C:\Users\Lly\Desktop\RT064Project\libraries\sdk\components\lists
 -I
-D:\RT1604project\libraries\sdk\components\osa
+C:\Users\Lly\Desktop\RT064Project\libraries\sdk\components\osa
 -I
-D:\RT1604project\libraries\sdk\components\serial_manager
+C:\Users\Lly\Desktop\RT064Project\libraries\sdk\components\serial_manager
 -I
-D:\RT1604project\libraries\sdk\components\uart
+C:\Users\Lly\Desktop\RT064Project\libraries\sdk\components\uart
 -I
-D:\RT1604project\libraries\sdk\board
+C:\Users\Lly\Desktop\RT064Project\libraries\sdk\board
 -I
-D:\RT1604project\libraries\components\fatfs\source
+C:\Users\Lly\Desktop\RT064Project\libraries\components\fatfs\source
 -I
-D:\RT1604project\libraries\components\fatfs\source\fsl_sd_disk
+C:\Users\Lly\Desktop\RT064Project\libraries\components\fatfs\source\fsl_sd_disk
 -I
-D:\RT1604project\libraries\components\sdmmc
+C:\Users\Lly\Desktop\RT064Project\libraries\components\sdmmc
 -I
-D:\RT1604project\libraries\components\sdmmc\common
+C:\Users\Lly\Desktop\RT064Project\libraries\components\sdmmc\common
 -I
-D:\RT1604project\libraries\components\sdmmc\host\usdhc
+C:\Users\Lly\Desktop\RT064Project\libraries\components\sdmmc\host\usdhc
 -I
-D:\RT1604project\libraries\components\sdmmc\osa
+C:\Users\Lly\Desktop\RT064Project\libraries\components\sdmmc\osa
 -I
-D:\RT1604project\libraries\components\sdmmc\sd
+C:\Users\Lly\Desktop\RT064Project\libraries\components\sdmmc\sd
 -I
-D:\RT1604project\libraries\components\usb\device
+C:\Users\Lly\Desktop\RT064Project\libraries\components\usb\device
 -I
-D:\RT1604project\libraries\components\usb\include
+C:\Users\Lly\Desktop\RT064Project\libraries\components\usb\include
 -I
-D:\RT1604project\libraries\components\usb\phy
+C:\Users\Lly\Desktop\RT064Project\libraries\components\usb\phy
 -I
-D:\RT1604project\libraries\components\usb\usb_cdc_adapter
+C:\Users\Lly\Desktop\RT064Project\libraries\components\usb\usb_cdc_adapter
 -I
-D:\RT1604project\libraries\zf_common
+C:\Users\Lly\Desktop\RT064Project\libraries\zf_common
 -I
-D:\RT1604project\libraries\zf_driver
+C:\Users\Lly\Desktop\RT064Project\libraries\zf_driver
 -I
-D:\RT1604project\libraries\zf_device
+C:\Users\Lly\Desktop\RT064Project\libraries\zf_device
 -I
-D:\RT1604project\libraries\zf_components
+C:\Users\Lly\Desktop\RT064Project\libraries\zf_components
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\libraries\freertos
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\libraries\freertos
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\libraries\freertos\include
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\libraries\freertos\include
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\libraries\freertos\portable\IAR\ARM_CM4F
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\libraries\freertos\portable\IAR\ARM_CM4F
 -I
-D:\RT1604project\crazy_car_RTOS - 副本\Algorithm_Processor
+C:\Users\Lly\Desktop\RT064Project\Crazy-Car\Algorithm_Processor
 -D__CHAR_BITS__=8
 -D__CHAR_MAX__=127
 -D__CHAR_MIN__=(-__CHAR_MAX__-1)
@@ -534,8 +534,8 @@ D:\RT1604project\crazy_car_RTOS - 副本\Algorithm_Processor
 -DDEBUG=1
 -DMCUXPRESSO_SDK=1
 -DSD_ENABLED=1
--D_DLIB_CONFIG_FILE_HEADER_NAME="D:\IAR\arm\inc\c\DLib_Config_Full.h"
--D_DLIB_CONFIG_FILE_STRING="D:\\IAR\\arm\\inc\\c\\DLib_Config_Full.h"
+-D_DLIB_CONFIG_FILE_HEADER_NAME="C:\Program Files\IAR Systems\Embedded Workbench 9.2\arm\inc\c\DLib_Config_Full.h"
+-D_DLIB_CONFIG_FILE_STRING="C:\\Program Files\\IAR Systems\\Embedded Workbench 9.2\\arm\\inc\\c\\DLib_Config_Full.h"
 -D__VERSION__="IAR ANSI C/C++ Compiler V9.40.1.364/W64 for ARM"
 -D_VA_DEFINED=
 -D_VA_LIST=struct __va_list

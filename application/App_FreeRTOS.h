@@ -8,6 +8,8 @@
 #include "timers.h"
 #include "PWM.h"
 #include "Speed_PID.h"
+#include "Fuzzy_Pid.h"
+#include "IMU660RB.h"
 
 void APP_FreeRTOS_Start(void);
 

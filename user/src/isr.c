@@ -94,9 +94,7 @@ void LPUART2_IRQHandler(void)
 {
     if(kLPUART_RxDataRegFullFlag & LPUART_GetStatusFlags(LPUART2))
     {
-        // �����ж�
-        extern void uart2_rx_interrupt_handler(void);
-        uart2_rx_interrupt_handler();
+
     }
 
     LPUART_ClearStatusFlags(LPUART2, kLPUART_RxOverrunFlag);    // ������ɾ��
@@ -118,7 +116,11 @@ void LPUART4_IRQHandler(void)
     if(kLPUART_RxDataRegFullFlag & LPUART_GetStatusFlags(LPUART4))
     {
         // �����ж� 
-        flexio_camera_uart_handler();
+        // flexio_camera_uart_handler();
+
+        // �����ж�
+        extern void uart4_rx_interrupt_handler(void);
+        uart4_rx_interrupt_handler();
         
         gnss_uart_callback();
     }
@@ -174,13 +176,13 @@ void GPIO1_Combined_0_15_IRQHandler(void)
 
 void GPIO1_Combined_16_31_IRQHandler(void)
 {
-    wireless_module_spi_handler();
+    // wireless_module_spi_handler(); // 已切换至 UART WiFi 模块, SPI 中断处理不再使用
     if(exti_flag_get(B16))
     {
-        exti_flag_clear(B16); // ����жϱ�־λ
+        exti_flag_clear(B16); // 清除中断标志位
     }
 
-    
+
 }
 
 void GPIO2_Combined_0_15_IRQHandler(void)

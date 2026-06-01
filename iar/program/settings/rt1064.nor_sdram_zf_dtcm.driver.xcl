@@ -6,7 +6,7 @@
 
 "-p" 
 
-"D:\IAR\arm\config\debugger\NXP\MIMXRT1064xxx6A.ddf" 
+"C:\Program Files\IAR Systems\Embedded Workbench 9.2\arm\config\debugger\NXP\MIMXRT1064xxx6A.ddf" 
 
 "--semihosting" 
 

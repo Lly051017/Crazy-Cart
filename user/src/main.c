@@ -38,16 +38,24 @@
 #include "App_FreeRTOS.h"
 #include "FreeRTOS.h"
 #include "task.h"
+#include "PID.h"
 
 int main(void)
 {
     clock_init(SYSTEM_CLOCK_600M);
-    Timer2_Init();
-    MyUART_2_Init();
-    MyPWM_Init();
-    Encoder_Init();
-    Motor_Init();
     debug_init();
+    Timer2_Init();
+    uart4_init();
+
+    Motor_Init();
+    Encoder_Init();
+    MyPWM_Init();
+    Cascade_PID_Init();
+
+    Init_IMU660RB();
+
+    //Straight_Drive_Init();
+
     gpio_init(B9, GPO, 1, GPO_PUSH_PULL);
     gpio_set_level(B9, 1);
 
@@ -55,6 +63,5 @@ int main(void)
 
     while (1)
     {
-
     }
 }

@@ -1,5 +1,37 @@
+/**
+ * @file    App_FreeRTOS.c
+ * @brief   FreeRTOS 应用任务 — 电机控制 + 传感器打印 + WiFi
+ *
+ * 任务说明:
+ *   Start_Task    — 启动后创建其他任务, 自行删除
+ *   Motor_Task    — 10ms 周期: 航向修正 → PID 计算 → 驱动电机
+ *   Speed_Task    — 100ms 周期: 打印 IMU 加速度数据(调试用)
+ *   Wifi_Task     — 100ms 周期: WiFi 通信(预留)
+ *
+ * 直线行走控制:
+ *   航向锁定模式:
+
+ *   Heading_Lock() 锁定当前航向为参考,
+ *   Motor_Task 中的 Heading_Update() 自动完成航向修正。
+
+ * 使用示例:
+ * @code
+ *     void Car_Task(void *param)
+ *     {
+ *         Heading_Lock();                     // 锁定航向
+ *         pd_L1.target_position = 40960;     // 前进约 10 圈
+ *         ...
+
+ *         Heading_Unlock();                   // 解除锁定
+ *     }
+ * @endcode
+ */
+
 #include "App_FreeRTOS.h"
 #include "zf_common_headfile.h"
+#include "PID.h"
+#include "IMU660RB.h"
+#include "wifi.h"
 
 #define START_TASK_PRIORITY 1
 #define START_TASK_STACK_SIZE 128
@@ -16,64 +48,159 @@ void Motor_Task(void *param);
 TaskHandle_t Speed_Task_Handle;
 void Speed_Task(void *param);
 
-extern Speed_PID Speed_PID_L1;
-extern Speed_PID Speed_PID_R1;
-extern int16 Ecoder_count_L1;
+#define Wifi_Task_PRIORITY 4
+#define Wifi_Task_STACK_SIZE 256
+TaskHandle_t Wifi_Task_Handle;
+void Wifi_Task(void *param);
 
+extern Fuzzy_PD_Controller pd_L1, pd_L2, pd_R1, pd_R2;
+extern Speed_PID Speed_PID_L1, Speed_PID_L2, Speed_PID_R1, Speed_PID_R2; // 用于调式航向环使用
+
+extern int16 Encoder_Current_L1;
+extern int16 Encoder_Current_R1;
+extern int16 Encoder_Current_L2;
+extern int16 Encoder_Current_R2;
+
+extern float uart4_parameter[64];
+
+/**
+ * @brief  启动 FreeRTOS 调度器
+ *
+ * 创建 Start_Task 后启动调度器, Start_Task 内部创建其余任务。
+ */
 void APP_FreeRTOS_Start(void)
 {
-    // 1. 创建任务
-    // (1) taskFunction 任务函数
-    // (2) 函数名称  没有实质性作用 就是看名字
-    // (3) taskStackDepth 任务堆栈大小  单位是4字节
-    // (4) 任务参数  任意类型  可以传递给任务函数  可以为空
-    // (5) 任务优先级  数字越大 优先级越高   范围是 0-(configMAX_PRIORITIES-1)
-    // (6) 任务句柄  用于控制任务  可以为空
-
     xTaskCreate(Start_Task, "Start_Task", START_TASK_STACK_SIZE, NULL, START_TASK_PRIORITY, &Start_Task_Handle);
     vTaskStartScheduler();
 }
 
 void Start_Task(void *param)
 {
-    taskENTER_CRITICAL(); // 进入临界区
+    taskENTER_CRITICAL();
 
-    // 创建其他任务
     xTaskCreate(Motor_Task, "Motor_Task", Motor_Task_STACK_SIZE, NULL, Motor_Task_PRIORITY, &Motor_Task_Handle);
     xTaskCreate(Speed_Task, "Speed_Task", Speed_Task_STACK_SIZE, NULL, Speed_Task_PRIORITY, &Speed_Task_Handle);
+    xTaskCreate(Wifi_Task, "Wifi_Task", Wifi_Task_STACK_SIZE, NULL, Wifi_Task_PRIORITY, &Wifi_Task_Handle);
 
-    taskEXIT_CRITICAL(); // 退出临界区
-    vTaskDelete(NULL);   // 删除当前任务
-    while (1)
-    {
-    }
+    taskEXIT_CRITICAL();
+    vTaskDelete(NULL);
 }
 
+/**
+ * @brief  电机控制任务 (10ms 周期)
+ *
+ * 每个控制周期:
+ *   ① Heading_Update()                  — 航向更新 + 航向PID计算 omega
+ *   ② Cascade_PID_Calculate()           — 位置外环 + 速度内环计算
+ *   ③ IMU660RB_Apply_Yaw_Correction()   — PWM层面航向修正 + 驱动电机
+
+ * 注意:
+ *   请勿在此任务中调用 vTaskDelay 以外的阻塞函数。
+ *   IMU660RB_Update 在 Heading_Update 内部自动调用,
+ *   无需单独读取。
+ */
 void Motor_Task(void *param)
 {
-    gpio_set_level(MOTOR_L1_DIR, 1); // L1_DIR = 1
+    Clear_Motor_Position(0xFF);
+    vTaskDelay(pdMS_TO_TICKS(2000));
+
+    uint32_t flag = 1;
+    uint32_t Choose_direction = 0; // 1=前进 2=后退 3=左平移 4=右平移
+    float target_position = 0.0f;
     
+    // Car_Forward(40960);
+
+    Heading_Lock();
+    Heading_Rotate(-90.0f);
     while (1)
-    {   
-        Speed_PID_Init();                // 只在任务开始时初始化一次
-        Encoder_Speed_PID_Update();                          // 更新编码器计数值,用于Speed_PID计算
-        Speed_PID_Calculate(&Speed_PID_L1, Ecoder_count_L1); // PID计算
-        // PWM_CH1_Set_Duty(PWM_CH1_L1,(uint32)Speed_PID_L1.output); // 设置左前电机占空比
-        PWM_CH1_Set_Duty(PWM_CH1_L1,8000); // 设置左前电机占空比
+    {
         gpio_toggle_level(B9);
-        printf("%f,%f,%f\n", Speed_PID_L1.target_speed, Speed_PID_L1.output, Speed_PID_L1.Actual_speed);
-        // printf("%d,\n",Ecoder_count_L1);
-        // 电机控制代码
-        vTaskDelay(pdMS_TO_TICKS(100)); // 延时100ms
+
+        // uart4_parameter_analysis(3);
+        // flag = (uint32_t)uart4_parameter[0];             // 从解析结果中获取控制标志
+        // Choose_direction = (uint32_t)uart4_parameter[1]; // 从解析结果中获取方向选择参数
+        // target_position = (float)uart4_parameter[2];     // 从解析结果中获取目标位置
+        // uart4_printf("flag: %d, Choose_direction: %d, target_position: %.2f\n", flag, Choose_direction, target_position);
+        // Heading_Lock();
+        // while(flag)
+        // {
+        //     Cascade_PID_Clear_Position(0xFF);
+        //     switch (Choose_direction)
+        //     {
+        //     case 1:
+        //         Car_Forward((int32)target_position); // 前进
+        //         // printf("Car_Forward: target_position=%.2f\n", target_position);
+        //         break;
+        //     case 2:
+        //         Car_Backward((int32)target_position); // 后退
+        //         // printf("Car_Backward: target_position=%.2f\n", target_position);
+        //         break;
+        //     case 3:
+        //         Car_Left((int32)target_position); // 左平移
+        //         break;
+        //     case 4:
+        //         Car_Right((int32)target_position); // 右平移
+        //         break;
+        //     default:
+        //         break;
+        //     }
+        //     flag = 0;
+        //     memset(uart4_parameter, 0, sizeof(uart4_parameter));
+        // }
+        Heading_Update();
+
+        Cascade_PID_Calculate(0xFF);
+        Cascade_PID_Drive_All_Motor();
+
+#if 0
+        headingPidOmegaMove(IMU660RB_Get_Yaw_Offset());
+
+        Speed_PID_Calculate(&Speed_PID_L1, (float)Encoder_Current_L1);
+        Speed_PID_Calculate(&Speed_PID_L2, (float)Encoder_Current_L2);
+        Speed_PID_Calculate(&Speed_PID_R1, (float)Encoder_Current_R1);
+        Speed_PID_Calculate(&Speed_PID_R2, (float)Encoder_Current_R2);
+
+        Motor_Set(MOTOR_L1_DIR, PWM_CH1_L1, (int32)Speed_PID_L1.output);
+        Motor_Set(MOTOR_L2_DIR, PWM_CH3_L2, (int32)Speed_PID_L2.output);
+        Motor_Set(MOTOR_R1_DIR, PWM_CH2_R1, (int32)Speed_PID_R1.output);
+        Motor_Set(MOTOR_R2_DIR, PWM_CH4_R2, (int32)Speed_PID_R2.output);
+
+        // printf("%5d\r\n",imu660rb_gyro_z);
+        // Cascade_PID_Drive_All_Motor();
+#endif
+
+        vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
 
+/**
+ * @brief  传感器打印任务 (100ms 周期)
+ *
+ * 打印 IMU660RB 加速度计原始数据, 用于调试车体姿态。
+ * 可通过 printf 切换需要打印的传感器字段。
+ */
 void Speed_Task(void *param)
 {
     while (1)
     {
+        // printf("%5d,%5d,%5d\r\n", imu660rb_acc_x, imu660rb_acc_y, imu660rb_acc_z);
+        vTaskDelay(pdMS_TO_TICKS(100));
+    }
+}
 
-        // 速度控制代码
-        vTaskDelay(pdMS_TO_TICKS(100)); // 延时100ms
+/**
+ * @brief  WiFi 通信任务 (100ms 周期, 预留)
+ *
+ * 当前未启用 WiFi 模块。
+ * 启用时需取消注释 wifi_module_init() 并确保硬件连接正确。
+ */
+void Wifi_Task(void *param)
+{
+    //wifi_module_init();
+    while (1)
+    {
+        //wifi_send_string("Hello!\n");
+        // printf("WiFi Task: Sent 'Hello!'\n");
+        vTaskDelay(pdMS_TO_TICKS(100));
     }
 }

@@ -23,9 +23,9 @@
 
 if ($debugfile -eq "")
 {
-& "D:\IAR\common\bin\cspybat" -f "D:\RT1604project\crazy_car_RTOS - 副本\iar\program\settings\rt1064.nor_sdram_zf_dtcm.general.xcl" --backend -f "D:\RT1604project\crazy_car_RTOS - 副本\iar\program\settings\rt1064.nor_sdram_zf_dtcm.driver.xcl" 
+& "C:\Program Files\IAR Systems\Embedded Workbench 9.2\common\bin\cspybat" -f "C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\settings\rt1064.nor_sdram_zf_dtcm.general.xcl" --backend -f "C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\settings\rt1064.nor_sdram_zf_dtcm.driver.xcl" 
 }
 else
 {
-& "D:\IAR\common\bin\cspybat" -f "D:\RT1604project\crazy_car_RTOS - 副本\iar\program\settings\rt1064.nor_sdram_zf_dtcm.general.xcl" --debug_file=$debugfile --backend -f "D:\RT1604project\crazy_car_RTOS - 副本\iar\program\settings\rt1064.nor_sdram_zf_dtcm.driver.xcl" 
+& "C:\Program Files\IAR Systems\Embedded Workbench 9.2\common\bin\cspybat" -f "C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\settings\rt1064.nor_sdram_zf_dtcm.general.xcl" --debug_file=$debugfile --backend -f "C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\settings\rt1064.nor_sdram_zf_dtcm.driver.xcl" 
 }

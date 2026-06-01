@@ -1459,10 +1459,22 @@
             <name>$PROJ_DIR$\..\..\code\Fuzzy_Pid.h</name>
         </file>
         <file>
+            <name>$PROJ_DIR$\..\..\code\IMU660RB.c</name>
+        </file>
+        <file>
+            <name>$PROJ_DIR$\..\..\code\IMU660RB.h</name>
+        </file>
+        <file>
             <name>$PROJ_DIR$\..\..\code\Motor.c</name>
         </file>
         <file>
             <name>$PROJ_DIR$\..\..\code\Motor.h</name>
+        </file>
+        <file>
+            <name>$PROJ_DIR$\..\..\code\PID.c</name>
+        </file>
+        <file>
+            <name>$PROJ_DIR$\..\..\code\PID.h</name>
         </file>
         <file>
             <name>$PROJ_DIR$\..\..\code\PWM.c</name>
@@ -1487,6 +1499,12 @@
         </file>
         <file>
             <name>$PROJ_DIR$\..\..\code\UART.h</name>
+        </file>
+        <file>
+            <name>$PROJ_DIR$\..\..\code\wifi.c</name>
+        </file>
+        <file>
+            <name>$PROJ_DIR$\..\..\code\wifi.h</name>
         </file>
     </group>
     <group>
