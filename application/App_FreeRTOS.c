@@ -31,6 +31,8 @@
 #include "zf_common_headfile.h"
 #include "PID.h"
 #include "IMU660RB.h"
+#include "Motor.h"
+#include "SBF_Car_Interface.h"
 #include "wifi.h"
 
 #define START_TASK_PRIORITY 1
@@ -52,6 +54,11 @@ void Speed_Task(void *param);
 #define Wifi_Task_STACK_SIZE 256
 TaskHandle_t Wifi_Task_Handle;
 void Wifi_Task(void *param);
+
+#define Sokoban_Task_PRIORITY 3
+#define Sokoban_Task_STACK_SIZE 4096
+TaskHandle_t Sokoban_Task_Handle;
+void Sokoban_Task(void *param);
 
 extern Fuzzy_PD_Controller pd_L1, pd_L2, pd_R1, pd_R2;
 extern Speed_PID Speed_PID_L1, Speed_PID_L2, Speed_PID_R1, Speed_PID_R2; // 用于调式航向环使用
@@ -81,6 +88,7 @@ void Start_Task(void *param)
     xTaskCreate(Motor_Task, "Motor_Task", Motor_Task_STACK_SIZE, NULL, Motor_Task_PRIORITY, &Motor_Task_Handle);
     xTaskCreate(Speed_Task, "Speed_Task", Speed_Task_STACK_SIZE, NULL, Speed_Task_PRIORITY, &Speed_Task_Handle);
     xTaskCreate(Wifi_Task, "Wifi_Task", Wifi_Task_STACK_SIZE, NULL, Wifi_Task_PRIORITY, &Wifi_Task_Handle);
+    xTaskCreate(Sokoban_Task, "Sokoban", Sokoban_Task_STACK_SIZE, NULL, Sokoban_Task_PRIORITY, &Sokoban_Task_Handle);
 
     taskEXIT_CRITICAL();
     vTaskDelete(NULL);
@@ -110,8 +118,12 @@ void Motor_Task(void *param)
     
     // Car_Forward(40960);
 
-    Heading_Lock();
-    Heading_Rotate(-90.0f);
+    /* 航向锁定改由运动控制底层自动管理:
+     *   Mecanum_Move 收到运动指令 → Heading_Lock()
+     *   小车停稳进死区          → Motor_Heading_AutoUpdate() → Heading_Unlock()
+     * 故此处不再手动 Heading_Lock()。 */
+    // Heading_Lock();
+    // Heading_Rotate(-90.0f);
     while (1)
     {
         gpio_toggle_level(B9);
@@ -147,10 +159,18 @@ void Motor_Task(void *param)
         //     flag = 0;
         //     memset(uart4_parameter, 0, sizeof(uart4_parameter));
         // }
-        Heading_Update();
-
-        Cascade_PID_Calculate(0xFF);
-        Cascade_PID_Drive_All_Motor();
+        /* ── 双模式: SBF 控制 / 正常级联 PID ── */
+        if (SBF_GridMove_Get_State() == SBF_MOVE_RUNNING)
+        {
+            SBF_GridMove_Update();              /* SBF 网格移动控制 */
+        }
+        else
+        {
+            Heading_Update();                   /* 航向更新 + PID */
+            Cascade_PID_Calculate(0xFF);        /* 串级 PID 计算 */
+            Cascade_PID_Drive_All_Motor();      /* 驱动全部电机 */
+            Motor_Heading_AutoUpdate();         /* 底层航向自动解锁(停稳进死区) */
+        }
 
 #if 0
         headingPidOmegaMove(IMU660RB_Get_Yaw_Offset());
@@ -203,4 +223,25 @@ void Wifi_Task(void *param)
         // printf("WiFi Task: Sent 'Hello!'\n");
         vTaskDelay(pdMS_TO_TICKS(100));
     }
+}
+
+/**
+ * @brief  推箱子任务 (优先级 3, 一次性)
+ *
+ * 等待系统稳定后执行推箱子演示。
+ * 切换关卡: 修改内部调用的 Demo 函数即可。
+ */
+void Sokoban_Task(void *param)
+{
+    /* 等待系统稳定 (3s) */
+    vTaskDelay(pdMS_TO_TICKS(3000));
+
+    /* ── 选择 Demo（四选一）── */
+    SBF_Demo_SimplePush();    /* 简易推箱子: 1箱→1目的地（推荐首选测试） */
+    // SBF_Demo_Test();       /* 运动控制测试: 正方形路径 + 掉头往返 */
+    // SBF_Demo_Run_Level1(); /* 关卡一: 3箱→3目的地 直接配对 */
+    // SBF_Demo_Run_Level2(); /* 关卡二: 标志配对推箱子 */
+
+    /* 任务完成，自行删除 */
+    vTaskDelete(NULL);
 }

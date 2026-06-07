@@ -250,6 +250,17 @@ void Heading_Lock(void);
 void Heading_Unlock(void);
 
 /**
+ * @brief  查询当前航向是否处于锁定状态
+ *
+ * @return uint8  1 = 已锁定 (Heading_Lock 已调用, 航向修正使能);
+ *                0 = 未锁定 (Heading_Unlock 已调用或从未锁定)
+ *
+ * 供运动控制底层 (Motor.c) 判断是否需要触发自动锁定/解锁,
+ * 直接读取真实锁定标志, 避免维护独立状态导致与 SBF 等上层调用失步。
+ */
+uint8 Heading_Is_Locked(void);
+
+/**
  * @brief  航向更新与 PID 计算 (每 10ms 控制周期调用)
  *
  * 必须在 Motor_Task 的 10ms 循环中、

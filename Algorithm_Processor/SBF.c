@@ -1,230 +1,52 @@
 /**
- * @file SBF.c
- * @brief 推箱子路径规划算法实现
+ * @file  SBF.c
+ * @brief 推箱子(Sokoban)路径规划算法实现 —— 多箱子 / 多目的地 / 返回发车区
  * @author RT1064
- * @date 2026
+ * @date  2026
+ *
+ * 设计要点见 SBF.h 文件头注释。本实现不使用动态内存, 全部静态数组, 适配嵌入式。
  */
 
 #include "SBF.h"
+#include <math.h>
 
 #ifndef NULL
-#define NULL ((void*)0)
+#define NULL ((void *)0)
 #endif
 
-/**
- * @brief 内部使用的访问标记数组
- * 
- * 用于BFS算法中标记已访问的格子
- * 静态变量,整个模块共享
- */
-static uint8_t visited[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
+#define SBF_INF  0x7FFF   /**< 距离/代价无穷大 */
 
-/**
- * @brief 内部使用的父节点数组
- * 
- * 用于BFS算法中记录每个节点的父节点,用于路径回溯
- * parent[x][y] 表示从哪个节点到达(x,y)
- */
-static GridPos parent[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
-
-/**
- * @brief 四个方向的坐标偏移量(内部使用)
- * 
- * 用于计算四方向移动时的新坐标:
- * - 0: 上 {0, -1}
- * - 1: 下 {0, +1}
- * - 2: 左 {-1, 0}
- * - 3: 右 {+1, 0}
- */
-static const GridPos dirOffset[4] = {
-    {0, -1},  {0, 1},  {-1, 0},  {1, 0}
+/* 四方向偏移: UP / DOWN / LEFT / RIGHT */
+static const GridPos s_off[4] = {
+    { 0, -1},   /* UP    : y-1 */
+    { 0,  1},   /* DOWN  : y+1 */
+    {-1,  0},   /* LEFT  : x-1 */
+    { 1,  0}    /* RIGHT : x+1 */
 };
 
-/**
- * @brief 四个方向的后方位置偏移量(内部使用)
- * 
- * 用于计算推箱子时小车应站的位置(箱子后方):
- * - 0: DIR_UP    -> {0, +1}  小车在箱子下方
- * - 1: DIR_DOWN  -> {0, -1}  小车在箱子上方
- * - 2: DIR_LEFT  -> {+1, 0}  小车在箱子右方
- * - 3: DIR_RIGHT -> {-1, 0}  小车在箱子左方
- */
-static const GridPos behindOffset[4] = {
-    {0, 1},   {0, -1}, {1, 0},   {-1, 0}
-};
-
-/**
- * @brief 方向偏移量数组(外部可访问)
- * 
- * 供外部模块使用,用于方向到坐标偏移的转换
- */
+/* 对外暴露的方向偏移 */
 const GridPos SBF_DirOffset[4] = {
-    {0, -1},  {0, 1},  {-1, 0},  {1, 0}
+    { 0, -1}, { 0, 1}, {-1, 0}, { 1, 0}
 };
 
-/**
- * @brief BFS算法使用的循环队列
- * 
- * 手动实现的循环队列,避免使用动态内存分配
- * 适用于嵌入式系统的固定内存需求
- */
-typedef struct {
-    GridPos data[PATH_MAX_LEN];   /**< 队列数据存储区 */
-    uint8_t front;                 /**< 队首索引 */
-    uint8_t rear;                   /**< 队尾索引 */
-    uint8_t count;                 /**< 当前队列元素数量 */
-} BFSQueue;
+/* ───────────────────────── 基础小工具 ───────────────────────── */
 
-/**
- * @brief 初始化循环队列
- * 
- * 将队列置为空状态
- * 
- * @param q 指向队列结构体的指针
- * @return 无返回值
- */
-static void BFSQueue_Init(BFSQueue *q) {
-    q->front = 0;
-    q->rear = 0;
-    q->count = 0;
-}
+/** @brief 构造一个网格坐标 */
+static inline GridPos pos_make(int x, int y) { GridPos p; p.x = (int8_t)x; p.y = (int8_t)y; return p; }
 
-/**
- * @brief 检查队列是否为空
- * 
- * @param q 指向队列结构体的指针
- * @return uint8_t 
- *         - 1: 队列为空
- *         - 0: 队列非空
- */
-static uint8_t BFSQueue_IsEmpty(BFSQueue *q) {
-    return (q->count == 0);
-}
+/** @brief 判断两个网格坐标是否相等 */
+static inline uint8_t pos_eq(GridPos a, GridPos b) { return (a.x == b.x && a.y == b.y); }
 
-/**
- * @brief 检查队列是否已满
- * 
- * @param q 指向队列结构体的指针
- * @return uint8_t 
- *         - 1: 队列已满
- *         - 0: 队列未满
- */
-static uint8_t BFSQueue_IsFull(BFSQueue *q) {
-    return (q->count >= PATH_MAX_LEN);
-}
+/** @brief 网格坐标加法: a + d */
+static inline GridPos pos_add(GridPos a, GridPos d) { return pos_make(a.x + d.x, a.y + d.y); }
 
-/**
- * @brief 入队操作
- * 
- * 将一个位置加入队列尾部
- * 
- * @param q 指向队列结构体的指针
- * @param pos 要加入的位置
- * @return uint8_t 
- *         - 1: 入队成功
- *         - 0: 队列已满,入队失败
- */
-static uint8_t BFSQueue_Enqueue(BFSQueue *q, GridPos pos) {
-    if (BFSQueue_IsFull(q)) return 0;
-    q->data[q->rear] = pos;
-    q->rear = (q->rear + 1) % PATH_MAX_LEN;
-    q->count++;
-    return 1;
-}
+/** @brief 网格坐标减法: a - d */
+static inline GridPos pos_sub(GridPos a, GridPos d) { return pos_make(a.x - d.x, a.y - d.y); }
 
-/**
- * @brief 出队操作
- * 
- * 从队列头部取出一个位置
- * 
- * @param q 指向队列结构体的指针
- * @param pos 输出参数,存储取出的位置
- * @return uint8_t 
- *         - 1: 出队成功
- *         - 0: 队列为空,出队失败
- */
-static uint8_t BFSQueue_Dequeue(BFSQueue *q, GridPos *pos) {
-    if (BFSQueue_IsEmpty(q)) return 0;
-    *pos = q->data[q->front];
-    q->front = (q->front + 1) % PATH_MAX_LEN;
-    q->count--;
-    return 1;
-}
-
-void SBF_GridInit(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX]) {
-    /* 遍历整个网格地图,将所有单元格设置为空地 */
-    for (uint8_t i = 0; i < GRID_WIDTH_MAX; i++) {
-        for (uint8_t j = 0; j < GRID_HEIGHT_MAX; j++) {
-            grid[i][j] = GRID_EMPTY;
-        }
-    }
-}
-
-uint8_t SBF_IsValidPos(GridPos pos, uint8_t width, uint8_t height) {
-    /* 检查坐标是否在有效范围内: x和y都必须在[0, 边界)内 */
-    return (pos.x >= 0 && pos.y >= 0 && pos.x < width && pos.y < height);
-}
-
-uint8_t SBF_SetObstacle(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX], GridPos pos) {
-    /* 先检查坐标有效性,再设置障碍物标记 */
-    if (!SBF_IsValidPos(pos, GRID_WIDTH_MAX, GRID_HEIGHT_MAX)) return 0;
-    grid[pos.x][pos.y] = GRID_OBSTACLE;
-    return 1;
-}
-
-uint8_t SBF_SetTarget(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX], GridPos pos) {
-    /* 先检查坐标有效性,再设置目标位置标记 */
-    if (!SBF_IsValidPos(pos, GRID_WIDTH_MAX, GRID_HEIGHT_MAX)) return 0;
-    grid[pos.x][pos.y] = GRID_TARGET;
-    return 1;
-}
-
-uint8_t SBF_SetBox(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX], GridPos pos) {
-    /* 先检查坐标有效性,再设置箱子标记 */
-    if (!SBF_IsValidPos(pos, GRID_WIDTH_MAX, GRID_HEIGHT_MAX)) return 0;
-    grid[pos.x][pos.y] = GRID_BOX;
-    return 1;
-}
-
-uint8_t SBF_ClearCell(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX], GridPos pos) {
-    /* 先检查坐标有效性,再清除单元格为空地 */
-    if (!SBF_IsValidPos(pos, GRID_WIDTH_MAX, GRID_HEIGHT_MAX)) return 0;
-    grid[pos.x][pos.y] = GRID_EMPTY;
-    return 1;
-}
-
-void SBF_GetPushBehindPos(GridPos boxPos, Direction pushDir, GridPos *behindPos) {
-    /* 推动方向与后方位置的偏移量是对应的 */
-    /* 例如:向上推箱子 -> 小车站在箱子下方 -> behindOffset[DIR_UP] = {0, +1} */
-    if (pushDir >= 4) {
-        behindPos->x = -1;
-        behindPos->y = -1;
-        return;
-    }
-    behindPos->x = boxPos.x + behindOffset[pushDir].x;
-    behindPos->y = boxPos.y + behindOffset[pushDir].y;
-}
-
-uint8_t SBF_CanPush(GridPos boxPos, Direction pushDir, uint8_t width, uint8_t height) {
-    /* 计算推箱子时小车应该站的位置(箱子后方) */
-    GridPos behind;
-    SBF_GetPushBehindPos(boxPos, pushDir, &behind);
-    
-    /* 检查小车位置是否在地图内 */
-    if (!SBF_IsValidPos(behind, width, height)) return 0;
-    
-    /* 计算箱子被推动后的位置 */
-    GridPos behindBehind;
-    behindBehind.x = behind.x + dirOffset[pushDir].x;
-    behindBehind.y = behind.y + dirOffset[pushDir].y;
-    
-    /* 检查箱子移动后的位置是否在地图内 */
-    return SBF_IsValidPos(behindBehind, width, height);
-}
-
-Direction SBF_GetReverseDir(Direction dir) {
-    /* 返回相反方向 */
-    switch (dir) {
+/** @brief 取反方向: 上↔下, 左↔右 */
+static inline Direction dir_opposite(Direction d)
+{
+    switch (d) {
         case DIR_UP:    return DIR_DOWN;
         case DIR_DOWN:  return DIR_UP;
         case DIR_LEFT:  return DIR_RIGHT;
@@ -233,646 +55,881 @@ Direction SBF_GetReverseDir(Direction dir) {
     }
 }
 
-void SBF_GetPushDelta(Direction pushDir, int8_t *dx, int8_t *dy) {
-    /* 根据推动方向设置坐标偏移量 */
-    if (pushDir >= 4) {
-        *dx = 0;
-        *dy = 0;
-        return;
-    }
-    *dx = dirOffset[pushDir].x;
-    *dy = dirOffset[pushDir].y;
+/** @brief 检查坐标是否在网格范围内 */
+uint8_t SBF_IsValidPos(GridPos p, uint8_t w, uint8_t h)
+{
+    return (p.x >= 0 && p.y >= 0 && p.x < (int8_t)w && p.y < (int8_t)h);
 }
-
-uint8_t SBF_FindPathToTarget(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
-                            uint8_t width, uint8_t height,
-                            GridPos start, GridPos target,
-                            GridPos *path, uint8_t *pathLength) {
-    BFSQueue queue;
-    
-    /* 参数有效性检查 */
-    if (!SBF_IsValidPos(start, width, height) || !SBF_IsValidPos(target, width, height)) {
-        return 0;
-    }
-    /* 起点或终点不能是障碍物 */
-    if (grid[start.x][start.y] == GRID_OBSTACLE) return 0;
-    if (grid[target.x][target.y] == GRID_OBSTACLE) return 0;
-    
-    /* 初始化visited和parent数组 */
-    for (uint8_t i = 0; i < width; i++) {
-        for (uint8_t j = 0; j < height; j++) {
-            visited[i][j] = 0;
-            parent[i][j].x = -1;
-            parent[i][j].y = -1;
-        }
-    }
-    
-    /* 初始化BFS队列,将起点加入 */
-    BFSQueue_Init(&queue);
-    BFSQueue_Enqueue(&queue, start);
-    visited[start.x][start.y] = 1;
-    
-    /* BFS主循环:逐层扩展搜索 */
-    while (!BFSQueue_IsEmpty(&queue)) {
-        GridPos current;
-        BFSQueue_Dequeue(&queue, &current);
-        
-        /* 到达目标,开始回溯路径 */
-        if (current.x == target.x && current.y == target.y) {
-            GridPos tempPath[PATH_MAX_LEN];
-            uint8_t idx = 0;
-            GridPos temp = target;
-            
-            /* 从目标点回溯到起点 */
-            while (temp.x != -1 && temp.y != -1) {
-                tempPath[idx++] = temp;
-                if (idx >= PATH_MAX_LEN) break;
-                temp = parent[temp.x][temp.y];
-            }
-            
-            /* 反转路径:从起点到终点 */
-            for (uint8_t i = 0; i < idx; i++) {
-                path[i] = tempPath[idx - 1 - i];
-            }
-            *pathLength = idx;
-            return 1;
-        }
-        
-        /* 探索四个相邻方向 */
-        for (uint8_t i = 0; i < 4; i++) {
-            GridPos next = {current.x + dirOffset[i].x, current.y + dirOffset[i].y};
-            
-            /* 检查:坐标有效,未访问,不是障碍物 */
-            if (SBF_IsValidPos(next, width, height) &&
-                !visited[next.x][next.y] && 
-                grid[next.x][next.y] != GRID_OBSTACLE) {
-                
-                /* 标记为已访问,记录父节点 */
-                visited[next.x][next.y] = 1;
-                parent[next.x][next.y] = current;
-                BFSQueue_Enqueue(&queue, next);
-            }
-        }
-    }
-    
-    /* 未找到路径 */
-    return 0;
-}
-
-/*============================================================================
- *  推箱子状态空间 BFS 求解器(核心优化)
- *
- *  旧版本采用"贪心 + 曼哈顿距离"策略, 存在三个致命缺陷:
- *    1. 贪心会陷入局部最优, 大量随机布局无解(其实有解);
- *    2. 不检查箱子被推入的格子是否为障碍物/越界;
- *    3. 不检查小车能否真正绕到箱子后方(忽略了小车的可达性)。
- *
- *  新版本把问题建模为"状态空间最短路":
- *    - 状态 = (箱子位置, 小车所在的边 carSide)
- *    - carSide = d 表示小车正站在 boxPos + behindOffset[d], 即可朝 d 推箱;
- *      每次推动后小车一定落在新箱子的正后方, 故每个箱子格子只有 4 种小车状态,
- *      状态总数 = GRID_W * GRID_H * 4 = 768, 内存与算力对 RT1064 完全可控。
- *    - 状态转移 = 一次合法推动, 需同时满足:
- *        a) 箱子目标格在界内且非障碍;
- *        b) 小车能从当前格走到箱子后方(以箱子为障碍做洪泛可达性判断)。
- *    - BFS 保证得到"推动次数最少"的解, 且只要有解必能找到。
- *==========================================================================*/
-
-#define SBF_INVALID_SIDE 0xFF   /**< 初始状态的父节点哨兵标记 */
-
-/** @brief 推箱子搜索状态: 箱子位置 + 小车所在边 */
-typedef struct {
-    int8_t  bx;     /**< 箱子 X */
-    int8_t  by;     /**< 箱子 Y */
-    uint8_t side;   /**< 小车所在边(0~3), 站在 box + behindOffset[side] */
-} BoxState;
-
-/* 状态空间 BFS 用到的静态数组(避免动态分配, 适配嵌入式) */
-static uint8_t  bs_visited[GRID_WIDTH_MAX][GRID_HEIGHT_MAX][4];
-static BoxState bs_parent[GRID_WIDTH_MAX][GRID_HEIGHT_MAX][4];
-static uint8_t  bs_parentDir[GRID_WIDTH_MAX][GRID_HEIGHT_MAX][4];
-static BoxState bs_queue[GRID_WIDTH_MAX * GRID_HEIGHT_MAX * 4];
-
-/* 小车可达性洪泛(把箱子当成障碍)用到的静态数组 */
-static uint8_t reachMap[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
-static GridPos reachQueue[GRID_WIDTH_MAX * GRID_HEIGHT_MAX];
 
 /**
- * @brief 计算小车在"箱子作为障碍"前提下的可达区域
- *
- * 从 from 出发做四方向洪泛(BFS), 结果写入 reachMap:
- * reachMap[x][y]==1 表示小车可从 from 走到 (x,y)。
- * 障碍物、越界以及 boxPos 所在格均不可通过。
- *
- * @param grid   网格地图
- * @param width  地图宽
- * @param height 地图高
- * @param boxPos 当前箱子位置(视为障碍)
- * @param from   小车当前位置(洪泛起点)
+ * @brief 判断该格小车/箱子是否可踏入
+ * @note 在界内且非障碍。GRID_TARGET 视为可通行(箱子可以经过目的地)。
  */
-static void SBF_ComputeReach(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
-                             uint8_t width, uint8_t height,
-                             GridPos boxPos, GridPos from) {
-    for (uint8_t i = 0; i < width; i++) {
-        for (uint8_t j = 0; j < height; j++) {
-            reachMap[i][j] = 0;
-        }
+static inline uint8_t cell_walkable(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
+                                    GridPos p, uint8_t w, uint8_t h)
+{
+    if (!SBF_IsValidPos(p, w, h)) return 0;
+    return (grid[p.x][p.y] != GRID_OBSTACLE);
+}
+
+/* ───────────────────────── 地图编辑辅助 ───────────────────────── */
+
+/** @brief 初始化网格: 全部置为 GRID_EMPTY(空地) */
+void SBF_GridInit(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX])
+{
+    for (uint8_t x = 0; x < GRID_WIDTH_MAX; x++)
+        for (uint8_t y = 0; y < GRID_HEIGHT_MAX; y++)
+            grid[x][y] = GRID_EMPTY;
+}
+
+/** @brief 在指定位置设置障碍物, 返回 1 成功 / 0 越界 */
+uint8_t SBF_SetObstacle(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX], GridPos p)
+{
+    if (!SBF_IsValidPos(p, GRID_WIDTH_MAX, GRID_HEIGHT_MAX)) return 0;
+    grid[p.x][p.y] = GRID_OBSTACLE; return 1;
+}
+
+/** @brief 在指定位置设置目的地(目标格), 返回 1 成功 / 0 越界 */
+uint8_t SBF_SetTarget(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX], GridPos p)
+{
+    if (!SBF_IsValidPos(p, GRID_WIDTH_MAX, GRID_HEIGHT_MAX)) return 0;
+    grid[p.x][p.y] = GRID_TARGET; return 1;
+}
+
+/** @brief 在指定位置放置箱子, 返回 1 成功 / 0 越界 */
+uint8_t SBF_SetBox(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX], GridPos p)
+{
+    if (!SBF_IsValidPos(p, GRID_WIDTH_MAX, GRID_HEIGHT_MAX)) return 0;
+    grid[p.x][p.y] = GRID_BOX; return 1;
+}
+
+/** @brief 清除指定位置为空地, 返回 1 成功 / 0 越界 */
+uint8_t SBF_ClearCell(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX], GridPos p)
+{
+    if (!SBF_IsValidPos(p, GRID_WIDTH_MAX, GRID_HEIGHT_MAX)) return 0;
+    grid[p.x][p.y] = GRID_EMPTY; return 1;
+}
+
+/* ───────────────────────── 车头朝向判断 ───────────────────────── */
+
+/**
+ * @brief 根据相邻两格获取行走方向
+ * @note 要求 from 和 to 是四邻相邻(上下左右), 否则返回 DIR_NONE。
+ */
+Direction SBF_GetHeading(GridPos from, GridPos to)
+{
+    int dx = to.x - from.x;
+    int dy = to.y - from.y;
+    if (dx == 0 && dy == -1) return DIR_UP;
+    if (dx == 0 && dy ==  1) return DIR_DOWN;
+    if (dx == -1 && dy == 0) return DIR_LEFT;
+    if (dx ==  1 && dy == 0) return DIR_RIGHT;
+    return DIR_NONE;   /* 同格或非四邻相邻 */
+}
+
+/** @brief 获取反方向(上↔下, 左↔右) */
+Direction SBF_GetReverseDir(Direction d) { return dir_opposite(d); }
+
+/*
+ * 网格方向 → 小车机体平移命令 映射表 (唯一约定处)。
+ * 默认约定: 发车时车头(Forward, 车体+Y)指向网格"上"(y 减小, 地图 row 0 一侧)。
+ *   DIR_UP    → 前进     (车头方向, y 减小)
+ *   DIR_DOWN  → 后退     (车尾方向, y 增大)
+ *   DIR_LEFT  → 左平移   (车体左侧)
+ *   DIR_RIGHT → 右平移   (车体右侧)
+ * 若实际发车朝向不同(例如车头指向网格"右"), 只改这张表即可, 算法其余部分无需改动。
+ */
+static const CarMove s_dirToCarMove[4] = {
+    CAR_MOVE_FORWARD,   /* DIR_UP    → 前进 */
+    CAR_MOVE_BACKWARD,  /* DIR_DOWN  → 后退 */
+    CAR_MOVE_LEFT,      /* DIR_LEFT  → 左移 */
+    CAR_MOVE_RIGHT      /* DIR_RIGHT → 右移 */
+};
+
+/** @brief 将网格方向转换为小车机体平移命令 */
+CarMove SBF_DirToCarMove(Direction gridDir)
+{
+    if (gridDir < DIR_UP || gridDir > DIR_RIGHT) return CAR_MOVE_NONE;
+    return s_dirToCarMove[gridDir];
+}
+
+/** @brief 获取小车移动命令的中文名称(调试用) */
+const char *SBF_CarMoveName(CarMove m)
+{
+    switch (m) {
+        case CAR_MOVE_FORWARD:  return "前进";
+        case CAR_MOVE_BACKWARD: return "后退";
+        case CAR_MOVE_LEFT:     return "左移";
+        case CAR_MOVE_RIGHT:    return "右移";
+        default:                return "-";
     }
+}
 
-    /* 起点非法或被占用则可达区域为空 */
-    if (!SBF_IsValidPos(from, width, height)) return;
-    if (grid[from.x][from.y] == GRID_OBSTACLE) return;
-    if (from.x == boxPos.x && from.y == boxPos.y) return;
+/**
+ * @brief 将路径坐标序列转换为方向序列
+ * @param path     路径坐标数组
+ * @param pathLen  路径长度(格数)
+ * @param headings 输出的方向数组(长度 = pathLen - 1)
+ * @return 转换后的方向个数(即 pathLen - 1)
+ */
+uint16_t SBF_PathToHeadings(const GridPos *path, uint16_t pathLen, Direction *headings)
+{
+    if (path == NULL || headings == NULL || pathLen < 2) return 0;
+    uint16_t n = 0;
+    for (uint16_t i = 0; i + 1 < pathLen; i++)
+        headings[n++] = SBF_GetHeading(path[i], path[i + 1]);
+    return n;
+}
 
+/** @brief 获取方向的中文名称(调试用) */
+const char *SBF_HeadingName(Direction d)
+{
+    switch (d) {
+        case DIR_UP:    return "上";
+        case DIR_DOWN:  return "下";
+        case DIR_LEFT:  return "左";
+        case DIR_RIGHT: return "右";
+        default:        return "-";
+    }
+}
+
+/* ───────────────────────── BFS 洪泛(小车行走距离) ───────────────────────── */
+
+/* 行走距离图: s_walk[x][y] = 从某起点出发到 (x,y) 的最短步数, -1 表示不可达 */
+static int16_t s_walk[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
+
+/* BFS 队列: 存储待访问的网格坐标 */
+static GridPos s_bfsQ[GRID_WIDTH_MAX * GRID_HEIGHT_MAX];
+
+/**
+ * @brief 以 from 为起点做 BFS 洪泛, 计算各格最短行走步数, 结果写入全局 s_walk。
+ * @param block       额外障碍坐标
+ * @param blockValid  1 表示把 block 这一格当作额外障碍(用于挡住"待推的箱子")
+ *
+ * @note 只考虑墙体障碍, 不考虑箱子。GRID_TARGET 视为可通行。
+ *       若 blockValid=0, block 参数被忽略。
+ */
+static void walk_flood(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
+                       uint8_t w, uint8_t h,
+                       GridPos from, GridPos block, uint8_t blockValid)
+{
+    /* 初始化所有格为不可达(-1) */
+    for (uint8_t x = 0; x < w; x++)
+        for (uint8_t y = 0; y < h; y++)
+            s_walk[x][y] = -1;
+
+    /* 起点不可通行或与障碍重合 → 无法洪泛 */
+    if (!cell_walkable(grid, from, w, h)) return;
+    if (blockValid && pos_eq(from, block)) return;
+
+    /* BFS 标准流程: 队列 + 标记访问 */
     uint16_t head = 0, tail = 0;
-    reachMap[from.x][from.y] = 1;
-    reachQueue[tail++] = from;
+    s_bfsQ[tail++] = from;
+    s_walk[from.x][from.y] = 0;           /* 起点距离为 0 */
 
     while (head < tail) {
-        GridPos cur = reachQueue[head++];
-        for (uint8_t i = 0; i < 4; i++) {
-            GridPos nx = {cur.x + dirOffset[i].x, cur.y + dirOffset[i].y};
-            if (!SBF_IsValidPos(nx, width, height)) continue;
-            if (reachMap[nx.x][nx.y]) continue;
-            if (grid[nx.x][nx.y] == GRID_OBSTACLE) continue;
-            if (nx.x == boxPos.x && nx.y == boxPos.y) continue;  /* 箱子是障碍 */
-            reachMap[nx.x][nx.y] = 1;
-            reachQueue[tail++] = nx;
-        }
-    }
-}
-
-uint8_t SBF_SolveSingleBox(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
-                           uint8_t width, uint8_t height,
-                           GridPos carStart, GridPos boxStart, GridPos target,
-                           PushAction *sequence, uint8_t *seqLength) {
-    *seqLength = 0;
-
-    /* 参数有效性检查 */
-    if (!SBF_IsValidPos(boxStart, width, height)) return 0;
-    if (!SBF_IsValidPos(target, width, height)) return 0;
-    if (grid[boxStart.x][boxStart.y] == GRID_OBSTACLE) return 0;
-    if (grid[target.x][target.y] == GRID_OBSTACLE) return 0;
-
-    /* 箱子已经在目标点: 无需推动 */
-    if (boxStart.x == target.x && boxStart.y == target.y) return 1;
-
-    /* 清空访问标记 */
-    for (uint8_t i = 0; i < width; i++) {
-        for (uint8_t j = 0; j < height; j++) {
-            for (uint8_t s = 0; s < 4; s++) bs_visited[i][j][s] = 0;
-        }
-    }
-
-    /* carStart 非法 -> "任意起点"模式: 不约束小车初始可达性
-     * (用于无小车信息的旧接口 SBF_CalcPushSequence) */
-    uint8_t anyCar = !SBF_IsValidPos(carStart, width, height);
-    if (!anyCar) SBF_ComputeReach(grid, width, height, boxStart, carStart);
-
-    uint16_t qHead = 0, qTail = 0;
-
-    /* 生成初始状态: 小车能站到箱子哪条边, 就是一个合法起始状态 */
-    for (uint8_t s = 0; s < 4; s++) {
-        GridPos behind = {boxStart.x + behindOffset[s].x, boxStart.y + behindOffset[s].y};
-        if (!SBF_IsValidPos(behind, width, height)) continue;
-        if (grid[behind.x][behind.y] == GRID_OBSTACLE) continue;
-        if (!anyCar && !reachMap[behind.x][behind.y]) continue;  /* 小车走不到这条边 */
-
-        bs_visited[boxStart.x][boxStart.y][s] = 1;
-        bs_parent[boxStart.x][boxStart.y][s].side = SBF_INVALID_SIDE;  /* 哨兵 */
-        BoxState st = {boxStart.x, boxStart.y, s};
-        bs_queue[qTail++] = st;
-    }
-
-    /* BFS 主循环 */
-    while (qHead < qTail) {
-        BoxState cur = bs_queue[qHead++];
-        GridPos curBox = {cur.bx, cur.by};
-
-        /* 到达目标: 回溯推动序列 */
-        if (cur.bx == target.x && cur.by == target.y) {
-            PushAction tmp[PATH_MAX_LEN];
-            uint8_t n = 0;
-            BoxState s = cur;
-            while (bs_parent[s.bx][s.by][s.side].side != SBF_INVALID_SIDE) {
-                uint8_t d = bs_parentDir[s.bx][s.by][s.side];
-                BoxState p = bs_parent[s.bx][s.by][s.side];
-                if (n < PATH_MAX_LEN) {
-                    tmp[n].pos.x = p.bx;
-                    tmp[n].pos.y = p.by;
-                    tmp[n].pushDir = (Direction)d;
-                    n++;
-                }
-                s = p;
-            }
-            for (uint8_t i = 0; i < n; i++) sequence[i] = tmp[n - 1 - i];
-            *seqLength = n;
-            return 1;
-        }
-
-        /* 小车当前所在格 */
-        GridPos carCell = {curBox.x + behindOffset[cur.side].x,
-                           curBox.y + behindOffset[cur.side].y};
-        SBF_ComputeReach(grid, width, height, curBox, carCell);
-
-        /* 尝试四个推动方向 */
+        GridPos cur = s_bfsQ[head++];      /* 出队 */
+        /* 尝试四个方向扩展 */
         for (uint8_t d = 0; d < 4; d++) {
-            GridPos boxNew = {curBox.x + dirOffset[d].x, curBox.y + dirOffset[d].y};
-            if (!SBF_IsValidPos(boxNew, width, height)) continue;
-            if (grid[boxNew.x][boxNew.y] == GRID_OBSTACLE) continue;
-
-            GridPos behind = {curBox.x + behindOffset[d].x, curBox.y + behindOffset[d].y};
-            if (!SBF_IsValidPos(behind, width, height)) continue;
-            if (!reachMap[behind.x][behind.y]) continue;  /* 小车到不了后方, 无法推 */
-
-            uint8_t ns = d;  /* 推完后小车落在新箱子的 d 边 */
-            if (bs_visited[boxNew.x][boxNew.y][ns]) continue;
-
-            bs_visited[boxNew.x][boxNew.y][ns] = 1;
-            bs_parent[boxNew.x][boxNew.y][ns] = cur;
-            bs_parentDir[boxNew.x][boxNew.y][ns] = d;
-            BoxState st = {boxNew.x, boxNew.y, ns};
-            bs_queue[qTail++] = st;
+            GridPos nb = pos_add(cur, s_off[d]);
+            if (!cell_walkable(grid, nb, w, h)) continue;       /* 不可通行 */
+            if (blockValid && pos_eq(nb, block)) continue;       /* 被额外障碍阻挡 */
+            if (s_walk[nb.x][nb.y] >= 0) continue;               /* 已访问过 */
+            s_walk[nb.x][nb.y] = (int16_t)(s_walk[cur.x][cur.y] + 1);  /* 距离+1 */
+            s_bfsQ[tail++] = nb;                                 /* 入队 */
         }
     }
-
-    /* 无解 */
-    return 0;
 }
 
-uint8_t SBF_CalcPushSequence(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
-                            uint8_t width, uint8_t height,
-                            GridPos boxStart, GridPos target,
-                            PushAction *sequence, uint8_t *seqLength) {
-    /* 兼容旧接口: 无小车信息, 以"任意起点"模式调用最优求解器 */
-    GridPos anyCar = {-1, -1};
-    return SBF_SolveSingleBox(grid, width, height, anyCar, boxStart, target,
-                              sequence, seqLength);
-}
+/* ───────────────────────── 小车自由行走最短路(带回溯) ───────────────────────── */
 
-void SBF_CalcCarPathToPush(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX], uint8_t width, uint8_t height,
-                           GridPos carStart, GridPos boxPos, Direction pushDir,
-                           GridPos *path, uint8_t *pathLength) {
-    /* 计算小车应该站的位置(箱子后方) */
-    GridPos behind;
-    SBF_GetPushBehindPos(boxPos, pushDir, &behind);
+/* BFS 父节点记录: s_parent[x][y] = 从该格的前驱坐标, (-1,-1) 表示未访问 */
+static GridPos s_parent[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
 
-    /* 寻路时必须把箱子本身当成障碍, 否则小车可能"穿过"箱子。
-     * 临时将箱子格置为障碍, 计算完成后恢复原值。 */
-    uint8_t saved = GRID_EMPTY;
-    uint8_t boxInside = SBF_IsValidPos(boxPos, width, height);
-    if (boxInside) {
-        saved = grid[boxPos.x][boxPos.y];
-        grid[boxPos.x][boxPos.y] = GRID_OBSTACLE;
-    }
-
-    SBF_FindPathToTarget(grid, width, height, carStart, behind, path, pathLength);
-
-    if (boxInside) grid[boxPos.x][boxPos.y] = saved;
-}
-
-void SBF_CalcCarPathAfterPush(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
-                              GridPos boxPos, GridPos target,
-                              GridPos *path, uint8_t *pathLength) {
-    /* 推动后小车通常跟随箱子或移动到目标附近 */
-    /* 这里简化为从箱子位置到目标的路径 */
-    SBF_FindPathToTarget(grid, GRID_WIDTH_MAX, GRID_HEIGHT_MAX, boxPos, target, path, pathLength);
-}
-
-Direction SBF_GetDirFromDelta(GridPos from, GridPos to) {
-    int8_t dx = to.x - from.x;  /* X方向变化 */
-    int8_t dy = to.y - from.y;  /* Y方向变化 */
-
-    /* 根据坐标变化确定方向 */
-    if (dx == 0 && dy == -1) return DIR_UP;    /* 向上: y减小 */
-    if (dx == 0 && dy == 1)  return DIR_DOWN;   /* 向下: y增大 */
-    if (dx == -1 && dy == 0) return DIR_LEFT;   /* 向左: x减小 */
-    if (dx == 1 && dy == 0)  return DIR_RIGHT; /* 向右: x增大 */
-    return DIR_NONE;  /* 非相邻位置或相同位置 */
-}
-
-Direction SBF_GetFacingDir(GridPos from, GridPos to) {
-    int8_t dx = to.x - from.x;
-    int8_t dy = to.y - from.y;
-    int8_t adx = (dx < 0) ? -dx : dx;   /* |dx| */
-    int8_t ady = (dy < 0) ? -dy : dy;   /* |dy| */
-
-    if (dx == 0 && dy == 0) return DIR_NONE;  /* 同一格, 无朝向 */
-
-    /* 取变化量更大的轴作为主朝向(适用于非相邻的任意两格) */
-    if (adx >= ady) {
-        return (dx > 0) ? DIR_RIGHT : DIR_LEFT;
-    } else {
-        return (dy > 0) ? DIR_DOWN : DIR_UP;
-    }
-}
-
-/*============================================================================
- *  关卡场景与标记(Marking)支持
+/**
+ * @brief BFS 求小车自由行走(不推箱子)的最短路径, 并回溯输出完整路径坐标。
+ * @param grid     地图(仅墙体不可通行)
+ * @param start    起点坐标
+ * @param target   终点坐标
+ * @param path     输出路径坐标数组(从 start 到 target)
+ * @param pathLen  输出路径长度(格数)
+ * @return 1 找到路径 / 0 不可达
  *
- *  需求: 小车把箱子推到目的地, 两种关卡:
- *    - SBF_LEVEL_DIRECT: 直接把箱子推到目的地;
- *    - SBF_LEVEL_MARKED: 先让车头朝向箱子, 识别箱子种类与目的地(识别功能后续
- *      添加, 此处只提供"标记"机制), 再把标记的箱子推到同标记的目的地。
- *
- *  本模块只负责"标记"与"匹配 + 规划", 不含视觉识别。识别功能接入后, 只需在识别
- *  完成时调用 SBF_MarkBox() 写入箱子种类即可。
- *==========================================================================*/
-
-void SBF_SceneInit(SBF_Scene *scene, uint8_t levelType) {
-    scene->levelType   = levelType;
-    scene->carPos.x    = -1;
-    scene->carPos.y    = -1;
-    scene->carDir      = DIR_NONE;
-    scene->boxCount    = 0;
-    scene->targetCount = 0;
-    for (uint8_t i = 0; i < SBF_MAX_BOXES; i++) {
-        scene->boxes[i].active = 0;
-        scene->boxes[i].label  = SBF_LABEL_NONE;
+ * @note 使用全局静态数组 s_walk、s_bfsQ、s_parent 和 s_pathTmp。
+ *       不考虑箱子, 只考虑墙体。
+ */
+uint8_t SBF_FindWalkPath(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
+                         uint8_t w, uint8_t h,
+                         GridPos start, GridPos target,
+                         GridPos *path, uint16_t *pathLen)
+{
+    /* 起点/终点不可通行 → 无解 */
+    if (!cell_walkable(grid, start, w, h) || !cell_walkable(grid, target, w, h)) {
+        if (pathLen) *pathLen = 0;
+        return 0;
     }
-    for (uint8_t i = 0; i < SBF_MAX_TARGETS; i++) {
-        scene->targets[i].active = 0;
-        scene->targets[i].label  = SBF_LABEL_NONE;
+
+    /* 初始化 BFS 辅助数据结构 */
+    for (uint8_t x = 0; x < w; x++)
+        for (uint8_t y = 0; y < h; y++) {
+            s_walk[x][y] = -1;
+            s_parent[x][y] = pos_make(-1, -1);     /* (-1,-1) 标记未访问 */
+        }
+
+    /* BFS 标准流程 */
+    uint16_t head = 0, tail = 0;
+    s_bfsQ[tail++] = start;
+    s_walk[start.x][start.y] = 0;
+
+    uint8_t found = 0;
+    while (head < tail) {
+        GridPos cur = s_bfsQ[head++];               /* 出队 */
+        if (pos_eq(cur, target)) { found = 1; break; }  /* 到达目标 */
+        for (uint8_t d = 0; d < 4; d++) {
+            GridPos nb = pos_add(cur, s_off[d]);
+            if (!cell_walkable(grid, nb, w, h)) continue;   /* 不可通行 */
+            if (s_walk[nb.x][nb.y] >= 0) continue;           /* 已访问 */
+            s_walk[nb.x][nb.y] = (int16_t)(s_walk[cur.x][cur.y] + 1);
+            s_parent[nb.x][nb.y] = cur;                      /* 记录前驱 */
+            s_bfsQ[tail++] = nb;                             /* 入队 */
+        }
     }
-}
+    if (!found) { if (pathLen) *pathLen = 0; return 0; }
 
-void SBF_SetCar(SBF_Scene *scene, GridPos pos, Direction dir) {
-    scene->carPos = pos;
-    scene->carDir = dir;
-}
+    /* 回溯: 从 target 沿 s_parent 回到 start, 暂存于临时数组 */
+    static GridPos s_pathTmp[SBF_MAX_PATH];
+    uint16_t n = 0;
+    GridPos t = target;
+    while (!(t.x == -1 && t.y == -1)) {
+        if (n < SBF_MAX_PATH) s_pathTmp[n++] = t;
+        if (pos_eq(t, start)) break;
+        t = s_parent[t.x][t.y];                     /* 回溯到前驱 */
+    }
 
-int8_t SBF_AddBox(SBF_Scene *scene, GridPos pos, BoxLabel label) {
-    if (scene->boxCount >= SBF_MAX_BOXES) return -1;
-    uint8_t idx = scene->boxCount++;
-    scene->boxes[idx].pos    = pos;
-    scene->boxes[idx].label  = label;
-    scene->boxes[idx].active = 1;
-    return (int8_t)idx;
-}
-
-int8_t SBF_AddTarget(SBF_Scene *scene, GridPos pos, BoxLabel label) {
-    if (scene->targetCount >= SBF_MAX_TARGETS) return -1;
-    uint8_t idx = scene->targetCount++;
-    scene->targets[idx].pos    = pos;
-    scene->targets[idx].label  = label;
-    scene->targets[idx].active = 1;
-    return (int8_t)idx;
-}
-
-uint8_t SBF_MarkBox(SBF_Scene *scene, uint8_t boxIndex, BoxLabel label) {
-    if (boxIndex >= scene->boxCount) return 0;
-    if (!scene->boxes[boxIndex].active) return 0;
-    scene->boxes[boxIndex].label = label;
+    /* 反转得到 start → target 的正序路径 */
+    for (uint16_t i = 0; i < n; i++) path[i] = s_pathTmp[n - 1 - i];
+    if (pathLen) *pathLen = n;
     return 1;
 }
 
-int8_t SBF_FindMatchingTarget(const SBF_Scene *scene, BoxLabel label) {
-    /* DIRECT 关卡或未标记箱子: 返回第一个可用目标(通配匹配) */
-    int8_t firstFree = -1;
-    for (uint8_t i = 0; i < scene->targetCount; i++) {
-        if (!scene->targets[i].active) continue;
-        if (firstFree < 0) firstFree = (int8_t)i;
-        if (label != SBF_LABEL_NONE && scene->targets[i].label == label) {
-            return (int8_t)i;  /* 标记匹配优先 */
-        }
-    }
-    return (label == SBF_LABEL_NONE) ? firstFree : -1;
+/* ───────────────────────── 单箱 Dijkstra 求解 ───────────────────────── */
+/*
+ * 状态 = (箱子位置, 小车所在侧 side)。
+ * side 表示小车相对箱子的方位: 小车格 = 箱子格 + s_off[side]。
+ * 每次推动后小车恰好落在箱子原来的格, 因此非初始状态下小车一定与箱子四邻相邻。
+ * 状态总数 = W*H*4。
+ *
+ * 状态编码: stateIdx = (box.x * H + box.y) * 4 + side。
+ */
+
+/** 最大状态数: 每个格子 × 4 个方向(side) */
+#define ST_N   (GRID_WIDTH_MAX * GRID_HEIGHT_MAX * 4)
+
+/** 前驱标记: 表示从 carStart 出发的第一次推动(初始状态) */
+#define ST_START_MARK  (-2)
+
+/** 前驱标记: 无前驱 / 不可达 */
+#define ST_NONE        (-1)
+
+static int16_t s_dist[ST_N];         /**< Dijkstra 距离(代价)数组 */
+static int16_t s_prev[ST_N];         /**< 前驱状态索引(ST_START_MARK / ST_NONE / 有效索引) */
+static uint8_t s_pdir[ST_N];         /**< 进入该状态所用的推动方向 */
+static uint8_t s_done[ST_N];         /**< Dijkstra 已访问标记 */
+static PushStep s_recon[SBF_MAX_PUSHES];  /**< 单箱回溯缓冲(静态, 避免占用任务栈) */
+
+/**
+ * @brief 将(箱子坐标, side)编码为状态索引
+ * @param box  箱子位置
+ * @param side 小车在箱子的哪一侧(0=上, 1=下, 2=左, 3=右)
+ */
+static inline int state_idx(GridPos box, int side)
+{
+    return ((int)box.x * GRID_HEIGHT_MAX + (int)box.y) * 4 + side;
 }
 
 /**
- * @brief 把场景中"除指定箱子外"的其余箱子写入网格作为障碍
- * @return 被改写的格子保存到 saved[]/savedPos[], 返回改写数量, 供调用方恢复
+ * @brief 从状态索引解码出箱子坐标
+ * @param s 状态索引
  */
-static uint8_t SBF_StampOtherBoxes(const SBF_Scene *scene,
-                                   uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
-                                   uint8_t width, uint8_t height,
-                                   uint8_t exceptIndex,
-                                   uint8_t saved[SBF_MAX_BOXES],
-                                   GridPos savedPos[SBF_MAX_BOXES]) {
-    uint8_t n = 0;
-    for (uint8_t i = 0; i < scene->boxCount; i++) {
-        if (i == exceptIndex || !scene->boxes[i].active) continue;
-        GridPos p = scene->boxes[i].pos;
-        if (!SBF_IsValidPos(p, width, height)) continue;
-        saved[n]    = grid[p.x][p.y];
-        savedPos[n] = p;
-        grid[p.x][p.y] = GRID_OBSTACLE;
-        n++;
+static inline GridPos state_box(int s)
+{
+    int bi = s >> 2;                                    /* bi = box.x * H + box.y */
+    return pos_make(bi / GRID_HEIGHT_MAX, bi % GRID_HEIGHT_MAX);
+}
+
+/**
+ * @brief 检查箱子能否被推往指定方向 pd
+ * @param[out] stand   小车推动站位(箱子 pd 反向相邻格)
+ * @param[out] nextBox 箱子被推后的落点
+ * @return 1 可以推动 / 0 不可推(落点或站位不可通行)
+ *
+ * @note 推动前提: 箱子 pd 方向的落点可通行, 且小车站位(pd 反向)可通行。
+ */
+static uint8_t push_geom_ok(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
+                            uint8_t w, uint8_t h,
+                            GridPos box, uint8_t pd,
+                            GridPos *stand, GridPos *nextBox)
+{
+    GridPos nb = pos_add(box, s_off[pd]);               /* 箱子被推后落点 */
+    GridPos st = pos_sub(box, s_off[pd]);               /* 小车推动站位(箱子反向) */
+    if (!cell_walkable(grid, nb, w, h)) return 0;       /* 落点不可通行 */
+    if (!cell_walkable(grid, st, w, h)) return 0;       /* 站位不可通行 */
+    *stand = st; *nextBox = nb;
+    return 1;
+}
+
+/**
+ * @brief 单箱 Dijkstra 求解: 将指定箱子推到最近目的地的最优方案。
+ * @param grid      地图(墙体 + 目的地)
+ * @param carStart  小车初始位置
+ * @param box       要推送的箱子位置
+ * @param[out] outPush   输出的推动步骤序列
+ * @param[out] outCount  推动步数
+ * @param[out] outCarEnd 小车最终位置(推完后)
+ * @param[out] outTarget 箱子送达的目的地坐标
+ * @param[out] outCost   总代价(小车行走步数 + 推动次数)
+ * @return 1 有解 / 0 无解(该箱无法送达任一目的地)
+ *
+ * @note 状态空间 = 箱子位置 × 小车在箱子四侧的方位, 总状态数 ST_N = W*H*4。
+ *       使用 Dijkstra 算法求最小代价(行走步数 + 推动次数)。
+ *       全局静态数组避免动态内存分配。
+ */
+uint8_t SBF_SolvePush(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
+                      uint8_t w, uint8_t h,
+                      GridPos carStart, GridPos box,
+                      PushStep *outPush, uint16_t *outCount,
+                      GridPos *outCarEnd, GridPos *outTarget, int16_t *outCost)
+{
+    /* 箱子起始就压在目的地上 → 已送达, 无需推动 */
+    if (SBF_IsValidPos(box, w, h) && grid[box.x][box.y] == GRID_TARGET) {
+        if (outCount) *outCount = 0;
+        if (outCarEnd) *outCarEnd = carStart;
+        if (outTarget) *outTarget = box;
+        if (outCost) *outCost = 0;
+        return 1;
+    }
+
+    /* 初始化 Dijkstra 数据结构 */
+    for (int i = 0; i < ST_N; i++) {
+        s_dist[i] = SBF_INF; s_prev[i] = ST_NONE; s_pdir[i] = DIR_NONE; s_done[i] = 0;
+    }
+
+    /* —— 第一阶段: 初始化 ——
+     * 小车在 carStart, 把待推箱子当作障碍, 计算到各个推动站位的步数。
+     * 对每个可行推动方向, 计算"走过去 + 推一下"的总代价, 作为初始状态。
+     */
+    walk_flood(grid, w, h, carStart, box, 1);              /* 把箱子当障碍做洪泛 */
+    for (uint8_t pd = 0; pd < 4; pd++) {
+        GridPos stand, nextBox;
+        if (!push_geom_ok(grid, w, h, box, pd, &stand, &nextBox)) continue;
+        int16_t wd = s_walk[stand.x][stand.y];              /* 从 carStart 走到站位的步数 */
+        if (wd < 0) continue;                               /* 走不到站位 → 不可行 */
+        int side = dir_opposite((Direction)pd);             /* 推完后小车落在箱子的哪一侧 */
+        int ns = state_idx(nextBox, side);                  /* 新状态索引 */
+        int16_t cost = (int16_t)(wd + 1);                   /* 代价 = 行走步数 + 1 次推动 */
+        if (cost < s_dist[ns]) {
+            s_dist[ns] = cost; s_prev[ns] = ST_START_MARK; s_pdir[ns] = pd;
+        }
+    }
+
+    /* —— 第二阶段: Dijkstra 主循环 ——
+     * 状态数最多 W*H*4(例如 12*16*4=768), 线性扫描取最小值即可, 无需堆优化。
+     */
+    int goal = ST_NONE;                                     /* 目标状态(箱子压上目的地) */
+    for (;;) {
+        /* 从未处理的状态中选取距离最小的 */
+        int best = ST_NONE; int16_t bd = SBF_INF;
+        for (int s = 0; s < ST_N; s++)
+            if (!s_done[s] && s_dist[s] < bd) { bd = s_dist[s]; best = s; }
+        if (best == ST_NONE) break;                         /* 所有可达状态已处理完 */
+        s_done[best] = 1;                                   /* 标记已处理 */
+
+        GridPos B = state_box(best);
+        /* 箱子已压上某目的地 → 送达! 首个被取出的即最优解 */
+        if (grid[B.x][B.y] == GRID_TARGET) { goal = best; break; }
+
+        /* 从当前状态出发, 尝试所有可能的推动方向 */
+        int side = best & 3;                                /* 解码: 小车在箱子的哪一侧 */
+        GridPos car = pos_add(B, s_off[side]);              /* 小车当前位置 */
+        walk_flood(grid, w, h, car, B, 1);                  /* 洪泛: 小车到各处的步数(箱子当障碍) */
+
+        for (uint8_t pd = 0; pd < 4; pd++) {
+            GridPos stand, nextBox;
+            if (!push_geom_ok(grid, w, h, B, pd, &stand, &nextBox)) continue;
+            int16_t wd = s_walk[stand.x][stand.y];          /* 从 car 走到站位的步数 */
+            if (wd < 0) continue;                           /* 走不到 */
+            int nside = dir_opposite((Direction)pd);        /* 推完后小车的新 side */
+            int ns = state_idx(nextBox, nside);             /* 新状态 */
+            if (s_done[ns]) continue;                       /* 已处理过 */
+            int16_t cost = (int16_t)(s_dist[best] + wd + 1); /* 总代价 = 当前代价 + 行走 + 推动 */
+            if (cost < s_dist[ns]) {                        /* 松弛操作 */
+                s_dist[ns] = cost; s_prev[ns] = (int16_t)best; s_pdir[ns] = pd;
+            }
+        }
+    }
+
+    /* 无解: 该箱无法送达任一目的地 */
+    if (goal == ST_NONE) {
+        if (outCount) *outCount = 0;
+        return 0;
+    }
+
+    /* —— 第三阶段: 回溯推动序列(从 goal 沿 s_prev 回到初始) —— */
+    uint16_t n = 0;
+    int s = goal;
+    while (s != ST_NONE) {
+        uint8_t pd = s_pdir[s];                             /* 推动方向 */
+        GridPos nb = state_box(s);                          /* 推动后箱子落点 */
+        GridPos bf = pos_sub(nb, s_off[pd]);                /* 推动前箱子位置(反推) */
+        if (n < SBF_MAX_PUSHES) {
+            s_recon[n].boxFrom  = bf;                       /* 箱子起始位置 */
+            s_recon[n].boxTo    = nb;                       /* 箱子目标位置 */
+            s_recon[n].pushDir  = (Direction)pd;            /* 推动方向 */
+            s_recon[n].carStand = pos_sub(bf, s_off[pd]);   /* 小车站位(箱子反向相邻) */
+            s_recon[n].boxId    = 0;                        /* 由上层调用者填写箱子 ID */
+            s_recon[n].delivers = 0;                        /* 是否完成送达(稍后设置) */
+            n++;
+        }
+        if (s_prev[s] == ST_START_MARK) break;              /* 回溯到初始推 */
+        s = s_prev[s];
+    }
+
+    /* 反转得到正序推动序列(start → goal) */
+    uint16_t cnt = 0;
+    for (uint16_t i = 0; i < n; i++) outPush[cnt++] = s_recon[n - 1 - i];
+    if (cnt > 0) outPush[cnt - 1].delivers = 1;             /* 最后一步标记为"完成送达" */
+
+    GridPos deliveredTarget = state_box(goal);              /* 箱子最终位置 = 目的地 */
+    GridPos carEnd = (cnt > 0)
+        ? pos_sub(deliveredTarget, s_off[outPush[cnt - 1].pushDir])  /* 小车落在箱子被推前的位置 */
+        : carStart;
+
+    /* 填充输出参数 */
+    if (outCount)  *outCount  = cnt;
+    if (outCarEnd) *outCarEnd = carEnd;
+    if (outTarget) *outTarget = deliveredTarget;
+    if (outCost)   *outCost   = s_dist[goal];
+    return 1;
+}
+
+/* ───────────────────────── 多箱分配 + 排序(贪心) ───────────────────────── */
+
+/**
+ * @brief 构建单箱求解用的工作图
+ * @param base       原始地图
+ * @param[out] work  输出的工作图
+ * @param boxes      所有箱子位置数组
+ * @param boxAlive   箱子是否存活(未送达)标记
+ * @param nBox       箱子总数
+ * @param candidate  当前候选箱子索引(不将其视为障碍)
+ * @param targets    所有目的地位置数组
+ * @param tgtAlive   目的地是否存活(未占用)标记
+ * @param nTgt       目的地总数
+ *
+ * @note 工作图 = 墙体 + 剩余目的地(标为 GRID_TARGET)
+ *       + 其它未送达箱子作为障碍(候选箱自身位置留空)。
+ */
+static void build_work_grid(uint8_t base[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
+                            uint8_t work[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
+                            uint8_t w, uint8_t h,
+                            const GridPos *boxes, const uint8_t *boxAlive, uint8_t nBox,
+                            uint8_t candidate,
+                            const GridPos *targets, const uint8_t *tgtAlive, uint8_t nTgt)
+{
+    /* 第一步: 复制墙体, 其余置为空地 */
+    for (uint8_t x = 0; x < w; x++)
+        for (uint8_t y = 0; y < h; y++)
+            work[x][y] = (base[x][y] == GRID_OBSTACLE) ? GRID_OBSTACLE : GRID_EMPTY;
+
+    /* 第二步: 标记剩余目的地(所有未占用的目标) */
+    for (uint8_t t = 0; t < nTgt; t++)
+        if (tgtAlive[t]) work[targets[t].x][targets[t].y] = GRID_TARGET;
+
+    /* 第三步: 其它未送达箱子作为障碍(候选箱自身位置保持空地) */
+    for (uint8_t b = 0; b < nBox; b++)
+        if (boxAlive[b] && b != candidate)
+            work[boxes[b].x][boxes[b].y] = GRID_OBSTACLE;
+}
+
+/* 全局静态工作数组, 避免频繁分配栈内存 */
+static uint8_t    s_work[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];  /**< 单箱求解的工作图 */
+static PushStep   s_tmpPush[SBF_MAX_PUSHES];                /**< 单次求解临时结果 */
+static PushStep   s_bestPush[SBF_MAX_PUSHES];               /**< 本轮最优推动序列 */
+
+/**
+ * @brief 关卡一: 多箱分配 + 贪心排序
+ * @param grid        原始地图
+ * @param carStart    小车初始位置
+ * @param launchZone  发车区坐标(全部送完后返回此处)
+ * @param[out] plan   输出完整规划结果
+ * @return 1 成功 / 0 无解
+ *
+ * @note 每轮从剩余箱子中贪心选择代价最小的送达, 直到所有箱子送达或死局。
+ *       全部送达后规划返回发车区的最短路径。
+ *       箱子与目的地不区分标志, 任意箱子送到任意目的地即可。
+ */
+uint8_t SBF_SolveAll(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
+                     uint8_t w, uint8_t h,
+                     GridPos carStart, GridPos launchZone,
+                     SokobanPlan *plan)
+{
+    /* —— 扫描地图: 收集所有箱子与目的地 —— */
+    GridPos boxes[SBF_MAX_BOXES];   uint8_t boxAlive[SBF_MAX_BOXES];  uint8_t nBox = 0;
+    GridPos targets[SBF_MAX_BOXES]; uint8_t tgtAlive[SBF_MAX_BOXES];  uint8_t nTgt = 0;
+
+    for (uint8_t x = 0; x < w; x++) {
+        for (uint8_t y = 0; y < h; y++) {
+            if (grid[x][y] == GRID_BOX && nBox < SBF_MAX_BOXES) {
+                boxes[nBox] = pos_make(x, y); boxAlive[nBox] = 1; nBox++;
+            } else if (grid[x][y] == GRID_TARGET && nTgt < SBF_MAX_BOXES) {
+                targets[nTgt] = pos_make(x, y); tgtAlive[nTgt] = 1; nTgt++;
+            }
+        }
+    }
+
+    /* 初始化输出结构 */
+    plan->success = 0; plan->pushCount = 0; plan->boxCount = nBox;
+    plan->returnLen = 0; plan->totalCarCost = 0; plan->carEnd = carStart;
+
+    GridPos carPos = carStart;                              /* 小车当前位置(动态更新) */
+    uint8_t delivered = 0;                                  /* 已送达箱子数 */
+
+    /* —— 贪心循环: 每轮选择代价最小的(箱子, 目的地)对送达 —— */
+    while (delivered < nBox) {
+        int     bestBox  = -1;                              /* 本轮最优箱子索引 */
+        int16_t bestCost = SBF_INF;                         /* 本轮最优代价 */
+        uint16_t bestCnt = 0;                               /* 本轮最优推动步数 */
+        GridPos bestCarEnd = carPos, bestTarget = pos_make(-1, -1);
+
+        /* 遍历所有存活箱子, 分别求解取最优 */
+        for (uint8_t i = 0; i < nBox; i++) {
+            if (!boxAlive[i]) continue;                     /* 已送达, 跳过 */
+            build_work_grid(grid, s_work, w, h, boxes, boxAlive, nBox, i,
+                            targets, tgtAlive, nTgt);       /* 构建该箱的工作图 */
+
+            uint16_t cnt = 0; GridPos carEnd, tgt; int16_t cost = SBF_INF;
+            uint8_t ok = SBF_SolvePush(s_work, w, h, carPos, boxes[i],
+                                       s_tmpPush, &cnt, &carEnd, &tgt, &cost);
+            if (ok && cost < bestCost) {                    /* 找到更优解 */
+                bestCost = cost; bestBox = i; bestCnt = cnt;
+                bestCarEnd = carEnd; bestTarget = tgt;
+                for (uint16_t k = 0; k < cnt; k++) s_bestPush[k] = s_tmpPush[k];
+            }
+        }
+
+        if (bestBox < 0) {                                  /* 本轮无任何箱子可送达 → 死局 */
+            plan->success = 0;
+            return 0;
+        }
+
+        /* 追加最优箱子的完整推动序列到总规划中 */
+        for (uint16_t k = 0; k < bestCnt; k++) {
+            if (plan->pushCount >= SBF_MAX_PUSHES) break;   /* 缓冲区保护 */
+            PushStep ps = s_bestPush[k];
+            ps.boxId = (uint8_t)bestBox;                    /* 填入箱子索引 ID */
+            plan->push[plan->pushCount++] = ps;
+        }
+        plan->deliverOrder[delivered]  = (uint8_t)bestBox;  /* 记录送达顺序 */
+        plan->deliverTarget[delivered] = bestTarget;        /* 记录该箱送达的目的地 */
+        plan->totalCarCost += (uint16_t)bestCost;           /* 累加总代价 */
+        carPos = bestCarEnd;                                /* 更新小车位置 */
+
+        /* 消费: 标记该箱子已送达, 对应目的地已占用 */
+        boxAlive[bestBox] = 0;
+        for (uint8_t t = 0; t < nTgt; t++)
+            if (tgtAlive[t] && pos_eq(targets[t], bestTarget)) { tgtAlive[t] = 0; break; }
+
+        delivered++;
+    }
+
+    /* —— 全部送达后, 规划返回发车区(纯墙体地图, 箱子已清空) —— */
+    for (uint8_t x = 0; x < w; x++)
+        for (uint8_t y = 0; y < h; y++)
+            s_work[x][y] = (grid[x][y] == GRID_OBSTACLE) ? GRID_OBSTACLE : GRID_EMPTY;
+
+    uint16_t rlen = 0;
+    if (SBF_FindWalkPath(s_work, w, h, carPos, launchZone, plan->returnPath, &rlen)) {
+        plan->returnLen = rlen;
+        if (rlen > 0) plan->totalCarCost += (uint16_t)(rlen - 1);  /* 返回步数 = 路径格数 - 1 */
+        plan->carEnd = launchZone;                                   /* 小车回到发车区 */
+    } else {
+        plan->returnLen = 0;                                         /* 送达成功但无法回到发车区 */
+        plan->carEnd = carPos;
+    }
+
+    plan->success = 1;
+    return 1;
+}
+
+/* ───────────────────────── 车头朝向计算(识别用) ───────────────────────── */
+
+/**
+ * @brief 计算网格向量 (dx, dy) 相对"网格上方"的顺时针夹角
+ * @return 角度(度, [0, 360))
+ *
+ * @note 网格 y 向下, 顺时针(俯视)即 上→右→下→左, 与 IMU660RB 航向一致。
+ *       使用 atan2f(dx, -dy) 实现: 上(0,-1)→0°, 右(1,0)→90°, 下(0,1)→180°, 左(-1,0)→270°。
+ */
+static float sbf_angle_from_up_deg(int dx, int dy)
+{
+    if (dx == 0 && dy == 0) return 0.0f;
+    float a = atan2f((float)dx, (float)(-dy)) * (180.0f / 3.14159265358979f);
+    if (a < 0.0f) a += 360.0f;                              /* 归一化到 [0, 360) */
+    return a;
+}
+
+/**
+ * @brief 获取小车"前进方向"相对网格上方的基准角度
+ * @note 根据 s_dirToCarMove 映射表查找哪个网格方向对应 CAR_MOVE_FORWARD,
+ *       然后计算该方向的绝对角度。默认车头=网格上 → 0°。
+ */
+static float sbf_forward_base_deg(void)
+{
+    for (int d = 0; d < 4; d++)
+        if (s_dirToCarMove[d] == CAR_MOVE_FORWARD)
+            return sbf_angle_from_up_deg(s_off[d].x, s_off[d].y);
+    return 0.0f;                                            /* 未找到, 默认 0° */
+}
+
+/**
+ * @brief 计算小车面对某物品时应转到的航向角度
+ * @param carStart  小车当前位置
+ * @param item      目标物品坐标
+ * @return 角度(度, [0, 360)), 相对小车初始车头朝向的顺时针角度
+ */
+float SBF_FacingAngleDeg(GridPos carStart, GridPos item)
+{
+    float a    = sbf_angle_from_up_deg(item.x - carStart.x, item.y - carStart.y);
+    float base = sbf_forward_base_deg();                    /* 车头基准方向 */
+    float h    = a - base;                                  /* 相对车头初始朝向的目标航向 */
+    while (h < 0.0f)    h += 360.0f;                        /* 归一化 */
+    while (h >= 360.0f) h -= 360.0f;
+    return h;
+}
+
+/**
+ * @brief 构建"车头依次朝向各目标"的识别动作序列
+ * @param items     目标物品坐标数组
+ * @param n         物品个数
+ * @param[out] outSeq 输出的朝向步骤序列(按由近到远排序)
+ * @return 实际输出的步骤数
+ *
+ * @note 先按由近到远排序, 再逐个计算车头朝向角度。
+ */
+uint8_t SBF_BuildFacingSequence(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
+                                uint8_t w, uint8_t h, GridPos carStart,
+                                const GridPos *items, uint8_t n,
+                                SBF_FacingStep *outSeq)
+{
+    if (n == 0 || items == NULL || outSeq == NULL) return 0;
+    if (n > 2 * SBF_MAX_BOXES) n = 2 * SBF_MAX_BOXES;      /* 安全截断 */
+
+    /* 先求"由近到远"的访问顺序 */
+    uint8_t order[2 * SBF_MAX_BOXES];
+    uint8_t m = SBF_RecognitionOrder(grid, w, h, carStart, items, n, order);
+
+    /* 再逐个算朝向 */
+    for (uint8_t k = 0; k < m; k++) {
+        GridPos p = items[order[k]];
+        outSeq[k].pos       = p;                            /* 物品坐标 */
+        outSeq[k].coarseDir = SBF_FaceDir(carStart, p);     /* 粗粒度方向(上下左右) */
+        outSeq[k].angleDeg  = SBF_FacingAngleDeg(carStart, p); /* 精确角度 */
+    }
+    return m;
+}
+
+/* ───────────────────────── 关卡二: 带标志固定配对 ───────────────────────── */
+
+/**
+ * @brief 粗粒度方向判断: 根据主导轴给出上下左右大方向
+ * @return 主导轴方向(DIR_UP/DIR_DOWN/DIR_LEFT/DIR_RIGHT), 或 DIR_NONE(同格)
+ *
+ * @note 比较 |dx| 与 |dy|, 取绝对值更大的轴作为主导方向。
+ *       例如 dx=-5, dy=2 → 主导轴 x → 返回 DIR_LEFT。
+ */
+Direction SBF_FaceDir(GridPos from, GridPos to)
+{
+    int dx = to.x - from.x;
+    int dy = to.y - from.y;
+    int adx = (dx < 0) ? -dx : dx;                          /* |dx| */
+    int ady = (dy < 0) ? -dy : dy;                          /* |dy| */
+    if (adx == 0 && ady == 0) return DIR_NONE;              /* 同格 */
+    if (adx >= ady) return (dx > 0) ? DIR_RIGHT : DIR_LEFT; /* 主导轴为 x */
+    return (dy > 0) ? DIR_DOWN : DIR_UP;                    /* 主导轴为 y */
+}
+
+/**
+ * @brief 识别顺序: 按小车行走距离由近到远排列物品
+ * @param items     物品坐标数组
+ * @param n         物品个数
+ * @param[out] outOrder 输出的物品索引排序(由近到远)
+ * @return 排序后的物品个数
+ *
+ * @note 从小车出发做一次 BFS 洪泛(仅墙体), 得到到各格的最短步数,
+ *       然后按距离升序排列。不可达的物品排在最后。
+ */
+uint8_t SBF_RecognitionOrder(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
+                             uint8_t w, uint8_t h, GridPos carStart,
+                             const GridPos *items, uint8_t n,
+                             uint8_t *outOrder)
+{
+    if (n == 0 || items == NULL || outOrder == NULL) return 0;
+    if (n > 2 * SBF_MAX_BOXES) n = 2 * SBF_MAX_BOXES;      /* 安全截断 */
+
+    /* 从小车出发做一次行走洪泛(仅墙体, blockValid=0), 得到各格最短步数 */
+    walk_flood(grid, w, h, carStart, carStart, 0);
+
+    /* 获取每个物品的行走距离 */
+    int16_t dist[2 * SBF_MAX_BOXES];
+    for (uint8_t i = 0; i < n; i++) {
+        GridPos p = items[i];
+        int16_t d = SBF_IsValidPos(p, w, h) ? s_walk[p.x][p.y] : -1;
+        dist[i]     = (d < 0) ? SBF_INF : d;                /* 不可达 → 最大值, 排最后 */
+        outOrder[i] = i;                                    /* 初始顺序 = 原始索引 */
+    }
+
+    /* 稳定插入排序: 按距离升序(由近到远), 距离相等时保持原序 */
+    for (uint8_t i = 1; i < n; i++) {
+        uint8_t key = outOrder[i];
+        int16_t dk  = dist[key];
+        int     j   = (int)i - 1;
+        while (j >= 0 && dist[outOrder[j]] > dk) {
+            outOrder[j + 1] = outOrder[j];
+            j--;
+        }
+        outOrder[j + 1] = key;
     }
     return n;
 }
 
-uint8_t SBF_PlanLevel(SBF_Scene *scene,
-                      uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
-                      uint8_t width, uint8_t height,
-                      uint8_t boxIndex,
-                      SBF_PlanResult *result) {
-    result->success     = 0;
-    result->faceDir     = DIR_NONE;
-    result->boxIndex    = boxIndex;
-    result->targetIndex = 0xFF;
-    result->seqLength   = 0;
+/**
+ * @brief 关卡二工作图构建: 墙体 + 仅"目标目的地"标 GRID_TARGET + 其它未送达箱子标障碍
+ * @param onlyTarget  当前候选箱子唯一对应的目的地(由标志匹配决定)
+ *
+ * @note 与关卡一的 build_work_grid 不同: 此处只标一个目的地, 其它目的地保持空地,
+ *       箱子可以路过它们但不会在那里"消失"(非目标目的地不触发送达)。
+ */
+static void build_labeled_work(uint8_t base[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
+                               uint8_t w, uint8_t h,
+                               const GridPos *boxes, const uint8_t *boxAlive, uint8_t nBox,
+                               uint8_t candidate, GridPos onlyTarget)
+{
+    /* 复制墙体, 其余置为空地 */
+    for (uint8_t x = 0; x < w; x++)
+        for (uint8_t y = 0; y < h; y++)
+            s_work[x][y] = (base[x][y] == GRID_OBSTACLE) ? GRID_OBSTACLE : GRID_EMPTY;
 
-    if (boxIndex >= scene->boxCount || !scene->boxes[boxIndex].active) return 0;
+    /* 仅标记本箱对应标志的目的地 */
+    s_work[onlyTarget.x][onlyTarget.y] = GRID_TARGET;
 
-    GridPos boxPos = scene->boxes[boxIndex].pos;
-
-    /* 关卡2: 先给出"车头朝向箱子"的方向, 供识别动作使用 */
-    if (scene->levelType == SBF_LEVEL_MARKED &&
-        SBF_IsValidPos(scene->carPos, width, height)) {
-        result->faceDir = SBF_GetFacingDir(scene->carPos, boxPos);
-    }
-
-    /* 选目标: 关卡1按通配, 关卡2按箱子标记匹配同标记目标 */
-    BoxLabel label = (scene->levelType == SBF_LEVEL_MARKED)
-                     ? scene->boxes[boxIndex].label : SBF_LABEL_NONE;
-    int8_t tIdx = SBF_FindMatchingTarget(scene, label);
-    if (tIdx < 0) return 0;  /* 找不到匹配目标 */
-    result->targetIndex = (uint8_t)tIdx;
-    GridPos target = scene->targets[tIdx].pos;
-
-    /* 其余箱子视为障碍, 求解最优推动序列 */
-    uint8_t saved[SBF_MAX_BOXES];
-    GridPos savedPos[SBF_MAX_BOXES];
-    uint8_t nStamp = SBF_StampOtherBoxes(scene, grid, width, height,
-                                         boxIndex, saved, savedPos);
-
-    uint8_t ok = SBF_SolveSingleBox(grid, width, height,
-                                    scene->carPos, boxPos, target,
-                                    result->sequence, &result->seqLength);
-
-    /* 恢复被临时改写的格子 */
-    for (uint8_t i = 0; i < nStamp; i++) {
-        grid[savedPos[i].x][savedPos[i].y] = saved[i];
-    }
-
-    result->success = ok;
-    return ok;
+    /* 其它未送达箱子作为障碍(候选箱自身保持空地) */
+    for (uint8_t b = 0; b < nBox; b++)
+        if (boxAlive[b] && b != candidate)
+            s_work[boxes[b].x][boxes[b].y] = GRID_OBSTACLE;
 }
 
-/*============================================================================
- *  多箱子编排器(支持随机数量的箱子与目的地)
+/**
+ * @brief 关卡二: 带标志固定配对求解
+ * @param grid        原始地图
+ * @param carStart    小车初始位置
+ * @param launchZone  发车区坐标
+ * @param scene       识别结果(箱子/目的地及其标志 label)
+ * @param[out] plan   输出完整规划结果
+ * @return 1 成功 / 0 无解
  *
- *  底层求解器一次只解一个箱子。多箱子的难点在于:
- *    1. 顺序: 先推哪个箱子 —— 不当的顺序会让某个箱子挡住别人的路;
- *    2. 分配: 关卡1箱子可互换(哪个箱子去哪个目的地是分配问题), 关卡2按标记配对。
- *  规则: 目的地本身可通行; 箱子推到目的地后, 箱子与目的地一起消失, 该格变为空地,
- *  因此已完成的箱子不会成为后续障碍 —— 只有"尚未推走的其他箱子"和原始障碍物挡路。
- *
- *  这里用"贪心可行性编排": 每一轮在所有(未完成箱子 × 可用目的地)中, 选一个当前
- *  可解且推动次数最少的提交; 提交后更新小车位置, 继续下一轮, 直到全部完成或卡死。
- *  每轮都重试所有组合, 因此只要不是真正的死局就不会卡。
- *
- *  完整的多箱推箱(Sokoban)最优解是 NP 难, 对小车竞赛而言贪心编排足够且实时。
- *==========================================================================*/
-
-/* 编排 / 执行共用的工作网格副本(避免改动调用方的 grid) */
-static uint8_t wgrid_buf[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
-
-uint8_t SBF_PlanAll(SBF_Scene *scene,
-                    uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
-                    uint8_t width, uint8_t height,
-                    SBF_MultiPlan *plan) {
-    plan->success  = 0;
-    plan->count    = 0;
-    plan->homePos  = scene->carPos;   /* 发车区 = 小车初始位置 */
-    plan->finalCar = scene->carPos;
-
-    /* 统计有效箱子数 */
-    uint8_t total = 0;
-    for (uint8_t i = 0; i < scene->boxCount; i++) {
-        if (scene->boxes[i].active) total++;
+ * @note 与关卡一(SBF_SolveAll)的区别:
+ *       箱子与目的地通过 label(标志) 一一配对, 不可交叉匹配。
+ *       车头朝向各目标的识别动作由 SBF_BuildFacingSequence 完成, 不在此函数内。
+ *       boxId 使用 label 标志值而非数组索引。
+ */
+uint8_t SBF_SolveLabeled(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
+                         uint8_t w, uint8_t h,
+                         GridPos carStart, GridPos launchZone,
+                         const SBF_Recognition *scene,
+                         SokobanPlan *plan)
+{
+    /* —— 载入识别结果: 箱子与目的地各自带 label 标志 —— */
+    GridPos boxes[SBF_MAX_BOXES];  uint8_t boxLabel[SBF_MAX_BOXES];  uint8_t boxAlive[SBF_MAX_BOXES];
+    GridPos tgts[SBF_MAX_BOXES];   uint8_t tgtLabel[SBF_MAX_BOXES];  uint8_t tgtAlive[SBF_MAX_BOXES];
+    uint8_t nBox = scene->boxCount, nTgt = scene->targetCount;
+    if (nBox > SBF_MAX_BOXES) nBox = SBF_MAX_BOXES;
+    if (nTgt > SBF_MAX_BOXES) nTgt = SBF_MAX_BOXES;
+    for (uint8_t i = 0; i < nBox; i++) {
+        boxes[i] = scene->boxes[i].pos; boxLabel[i] = scene->boxes[i].label; boxAlive[i] = 1;
     }
-    plan->total = total;
-    if (total == 0) { plan->success = 1; return 1; }
-
-    /* 复制工作网格 */
-    for (uint8_t i = 0; i < width; i++) {
-        for (uint8_t j = 0; j < height; j++) wgrid_buf[i][j] = grid[i][j];
+    for (uint8_t i = 0; i < nTgt; i++) {
+        tgts[i] = scene->targets[i].pos; tgtLabel[i] = scene->targets[i].label; tgtAlive[i] = 1;
     }
 
-    uint8_t boxDone[SBF_MAX_BOXES]   = {0};
-    uint8_t tgtUsed[SBF_MAX_TARGETS] = {0};
-    GridPos car = scene->carPos;
+    /* 初始化输出结构 */
+    plan->success = 0; plan->pushCount = 0; plan->boxCount = nBox;
+    plan->returnLen = 0; plan->totalCarCost = 0; plan->carEnd = carStart;
 
-    PushAction seq[PATH_MAX_LEN];
-    uint8_t    seqLen;
-    uint8_t    remaining = total;
+    GridPos carPos = carStart;
+    uint8_t delivered = 0;
 
-    while (remaining > 0) {
-        int8_t  bestB = -1, bestT = -1;
-        uint8_t bestLen = 0xFF;
-        GridPos bestCarEnd = car;
+    /* —— 贪心循环: 每轮选择代价最小的(箱子, 其标志匹配的目的地)对 —— */
+    while (delivered < nBox) {
+        int      bestBox = -1, bestTgt = -1;
+        int16_t  bestCost = SBF_INF;
+        uint16_t bestCnt = 0;
+        GridPos  bestCarEnd = carPos, bestTarget = pos_make(-1, -1);
 
-        for (uint8_t b = 0; b < scene->boxCount; b++) {
-            if (!scene->boxes[b].active || boxDone[b]) continue;
+        for (uint8_t i = 0; i < nBox; i++) {
+            if (!boxAlive[i]) continue;
+            /* 找到与该箱子同标志且未送达的目的地 */
+            int mt = -1;
+            for (uint8_t t = 0; t < nTgt; t++)
+                if (tgtAlive[t] && tgtLabel[t] == boxLabel[i]) { mt = t; break; }
+            if (mt < 0) continue;                              /* 该箱暂无匹配的目的地 */
 
-            BoxLabel label = (scene->levelType == SBF_LEVEL_MARKED)
-                             ? scene->boxes[b].label : SBF_LABEL_NONE;
+            build_labeled_work(grid, w, h, boxes, boxAlive, nBox, i, tgts[mt]);
 
-            /* 把其余未完成箱子临时设为障碍(已完成的已烘焙进 wgrid) */
-            uint8_t savedV[SBF_MAX_BOXES];
-            GridPos savedP[SBF_MAX_BOXES];
-            uint8_t ns = 0;
-            for (uint8_t o = 0; o < scene->boxCount; o++) {
-                if (o == b || !scene->boxes[o].active || boxDone[o]) continue;
-                GridPos p = scene->boxes[o].pos;
-                if (!SBF_IsValidPos(p, width, height)) continue;
-                savedV[ns] = wgrid_buf[p.x][p.y];
-                savedP[ns] = p;
-                wgrid_buf[p.x][p.y] = GRID_OBSTACLE;
-                ns++;
-            }
-
-            /* 在可用目的地中寻找可解且最短的 */
-            for (uint8_t t = 0; t < scene->targetCount; t++) {
-                if (!scene->targets[t].active || tgtUsed[t]) continue;
-                if (label != SBF_LABEL_NONE && scene->targets[t].label != label) continue;
-
-                uint8_t ok = SBF_SolveSingleBox(wgrid_buf, width, height,
-                                                car, scene->boxes[b].pos,
-                                                scene->targets[t].pos, seq, &seqLen);
-                if (ok && seqLen < bestLen) {
-                    bestB = (int8_t)b;
-                    bestT = (int8_t)t;
-                    bestLen = seqLen;
-                    /* 推完后小车停在最后一次推动前的箱子格 */
-                    bestCarEnd = (seqLen > 0) ? seq[seqLen - 1].pos : car;
-                }
-            }
-
-            /* 恢复临时障碍 */
-            for (uint8_t k = 0; k < ns; k++) {
-                wgrid_buf[savedP[k].x][savedP[k].y] = savedV[k];
+            uint16_t cnt = 0; GridPos carEnd, tgt; int16_t cost = SBF_INF;
+            uint8_t ok = SBF_SolvePush(s_work, w, h, carPos, boxes[i],
+                                       s_tmpPush, &cnt, &carEnd, &tgt, &cost);
+            if (ok && cost < bestCost) {
+                bestCost = cost; bestBox = i; bestTgt = mt; bestCnt = cnt;
+                bestCarEnd = carEnd; bestTarget = tgt;
+                for (uint16_t k = 0; k < cnt; k++) s_bestPush[k] = s_tmpPush[k];
             }
         }
 
-        if (bestB < 0) break;  /* 本轮无任何可推箱子 -> 卡死 */
+        if (bestBox < 0) { plan->success = 0; return 0; }     /* 无可送达箱子(死局/标志缺失) */
 
-        /* 提交本步 */
-        SBF_Step *st = &plan->steps[plan->count];
-        st->boxIndex    = (uint8_t)bestB;
-        st->targetIndex = (uint8_t)bestT;
-        st->carStart    = car;
-        st->pushCount   = bestLen;
-        st->faceDir     = (scene->levelType == SBF_LEVEL_MARKED)
-                          ? SBF_GetFacingDir(car, scene->boxes[bestB].pos)
-                          : DIR_NONE;
-        plan->count++;
+        /* 追加推动序列, boxId 使用标志(label)值而非数组索引 */
+        for (uint16_t k = 0; k < bestCnt; k++) {
+            if (plan->pushCount >= SBF_MAX_PUSHES) break;
+            PushStep ps = s_bestPush[k];
+            ps.boxId = boxLabel[bestBox];                      /* 用标志值标识箱子 */
+            plan->push[plan->pushCount++] = ps;
+        }
+        plan->deliverOrder[delivered]  = boxLabel[bestBox];
+        plan->deliverTarget[delivered] = bestTarget;
+        plan->totalCarCost += (uint16_t)bestCost;
+        carPos = bestCarEnd;
 
-        boxDone[bestB] = 1;
-        tgtUsed[bestT] = 1;
-        /* 箱子推到目的地后, 箱子与目的地一起消失, 该格变空地(可通行), 故不设障碍 */
-        car = bestCarEnd;
-        remaining--;
+        /* 消费该箱子与对应目的地 */
+        boxAlive[bestBox] = 0;
+        tgtAlive[bestTgt] = 0;
+        delivered++;
     }
 
-    plan->finalCar = car;             /* 返程起点 = 推完最后一个箱子后的小车位置 */
-    plan->success  = (remaining == 0);
-    return plan->success;
-}
+    /* 全部送达后, 规划返回发车区(纯墙体地图) */
+    for (uint8_t x = 0; x < w; x++)
+        for (uint8_t y = 0; y < h; y++)
+            s_work[x][y] = (grid[x][y] == GRID_OBSTACLE) ? GRID_OBSTACLE : GRID_EMPTY;
 
-uint8_t SBF_SolveStep(SBF_Scene *scene,
-                      uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
-                      uint8_t width, uint8_t height,
-                      const SBF_MultiPlan *plan, uint8_t stepIndex,
-                      PushAction *sequence, uint8_t *seqLength) {
-    *seqLength = 0;
-    if (stepIndex >= plan->count) return 0;
-
-    /* 复制工作网格 */
-    for (uint8_t i = 0; i < width; i++) {
-        for (uint8_t j = 0; j < height; j++) wgrid_buf[i][j] = grid[i][j];
+    uint16_t rlen = 0;
+    if (SBF_FindWalkPath(s_work, w, h, carPos, launchZone, plan->returnPath, &rlen)) {
+        plan->returnLen = rlen;
+        if (rlen > 0) plan->totalCarCost += (uint16_t)(rlen - 1);
+        plan->carEnd = launchZone;
+    } else {
+        plan->returnLen = 0;                                   /* 无法回到发车区 */
+        plan->carEnd = carPos;
     }
 
-    /* 之前各步已完成的箱子已推到目的地并消失, 不作障碍, 仅标记为已完成 */
-    uint8_t done[SBF_MAX_BOXES] = {0};
-    for (uint8_t k = 0; k < stepIndex; k++) {
-        done[plan->steps[k].boxIndex] = 1;
-    }
-
-    uint8_t b = plan->steps[stepIndex].boxIndex;
-    uint8_t t = plan->steps[stepIndex].targetIndex;
-
-    /* 其余尚未完成的箱子(本步要推的除外): 当作障碍 */
-    for (uint8_t o = 0; o < scene->boxCount; o++) {
-        if (o == b || done[o] || !scene->boxes[o].active) continue;
-        GridPos p = scene->boxes[o].pos;
-        if (SBF_IsValidPos(p, width, height)) wgrid_buf[p.x][p.y] = GRID_OBSTACLE;
-    }
-
-    return SBF_SolveSingleBox(wgrid_buf, width, height,
-                              plan->steps[stepIndex].carStart,
-                              scene->boxes[b].pos, scene->targets[t].pos,
-                              sequence, seqLength);
-}
-
-uint8_t SBF_GetReturnPath(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
-                          uint8_t width, uint8_t height,
-                          const SBF_MultiPlan *plan,
-                          GridPos *path, uint8_t *pathLength) {
-    /* 所有箱子已推到目的地并消失, 返程地图只剩原始障碍, 直接 BFS 回发车区 */
-    return SBF_FindPathToTarget(grid, width, height,
-                                plan->finalCar, plan->homePos,
-                                path, pathLength);
+    plan->success = 1;
+    return 1;
 }

@@ -1144,6 +1144,12 @@
         <file>
             <name>$PROJ_DIR$\..\..\Algorithm_Processor\SBF.h</name>
         </file>
+        <file>
+            <name>$PROJ_DIR$\..\..\Algorithm_Processor\SBF_Car_Interface.c</name>
+        </file>
+        <file>
+            <name>$PROJ_DIR$\..\..\Algorithm_Processor\SBF_Car_Interface.h</name>
+        </file>
     </group>
     <group>
         <name>application</name>

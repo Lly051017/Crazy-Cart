@@ -3,8 +3,20 @@
 #include "PWM.h"
 #include "PID.h"
 #include "Speed_PID.h"       /* 调试航向环时使用 */
+#include "IMU660RB.h"        /* Heading_Lock / Heading_Unlock 航向锁定 */
+#include "Fuzzy_Pid.h"       /* sync_stop.all_locked 四轮同步进死区标志 */
 
 extern Speed_PID Speed_PID_L1, Speed_PID_L2, Speed_PID_R1, Speed_PID_R2; // 用于调式航向环使用
+
+/* =====================================================================
+ *  底层航向自动锁定逻辑 (无需上层手动调用 Heading_Lock/Unlock):
+ *    ① Mecanum_Move 收到非零运动指令(开始运动) → 若当前未锁定则 Heading_Lock()
+ *    ② 四轮全部进入位置死区 (sync_stop.all_locked=1, 小车停稳)
+ *       → Motor_Heading_AutoUpdate() 调用 Heading_Unlock() 解除锁定
+ *
+ *  锁定状态直接读取 Heading_Is_Locked() (IMU 模块真实标志), 不再维护独立
+ *  状态变量, 因此与 SBF 等上层自行调用 Heading_Lock/Unlock 天然同步, 不会失步。
+ * ===================================================================== */
 
 /*********************************************************************************************************************
  * 函数名称: Motor_Init
@@ -28,23 +40,21 @@ void Motor_Init(void)
  * 函数名称: Motor_Set
  * 函数功能: 设置单个电机的转速和方向
  ********************************************************************************************************************/
-void Motor_Set(gpio_pin_enum dir_pin, pwm_channel_enum pwm_pin, int32 speed)
+void Motor_Set(gpio_pin_enum dir_pin, pwm_channel_enum pwm_pin, int32 pwm)
 {
-
-    if (speed > 0)
+    if (pwm > 0)
     {
         gpio_set_level(dir_pin, 1);
-        pwm_set_duty(pwm_pin, (uint32)speed);
+        pwm_set_duty(pwm_pin, (uint32)pwm);
     }
-    else if (speed < 0)
+    else if (pwm < 0)
     {
         gpio_set_level(dir_pin, 0);
-        pwm_set_duty(pwm_pin, (uint32)(-speed));
+        pwm_set_duty(pwm_pin, (uint32)(-pwm));
     }
     else
     {
-        /* speed == 0: 仅关闭 PWM，不改变方向引脚状态
-         * 避免在零速时翻转 DIR 引脚导致驱动器瞬间产生反向电流脉冲 */
+        /* pwm == 0: 仅关闭 PWM，不改变方向引脚状态 */
         pwm_set_duty(pwm_pin, 0);
     }
 }
@@ -52,21 +62,37 @@ void Motor_Set(gpio_pin_enum dir_pin, pwm_channel_enum pwm_pin, int32 speed)
 /*********************************************************************************************************************
  * 函数名称: Mecanum_Move
  * 函数功能: 麦克纳姆轮全向运动控制 (核心函数)
- * 运动学公式 (麦克纳姆轮逆运动学, O型安装):
- *   V_L1 = vy - vx - omega    (左前轮)
- *   V_R1 = vy + vx + omega    (右前轮)
- *   V_L2 = vy + vx - omega    (左后轮)
- *   V_R2 = vy - vx + omega    (右后轮)
  *
+ *  参数均为目标位置的编码器脉冲数（非速度）:
+ *    target_vx    = 横向目标位移 (脉冲), 正值=左移, 负值=右移
+ *    target_vy    = 前向目标位移 (脉冲), 正值=前进, 负值=后退
+ *    target_omega = 旋转目标位移 (脉冲), 正值=逆时针, 负值=顺时针
+ *
+ *  内部通过 Cascade_PID_Set_Target 设置各轮位置目标,
+ *  由 Motor_Task 10ms 周期的 Cascade_PID_Calculate 闭环执行。
+ *
+ *  运动学公式 (麦克纳姆轮逆运动学, O型安装):
+ *    L1 = vy - vx - omega    (左前轮)
+ *    R1 = vy + vx + omega    (右前轮)
+ *    L2 = vy + vx - omega    (左后轮)
+ *    R2 = vy - vx + omega    (右后轮)
  ********************************************************************************************************************/
-void Mecanum_Move(int32 vx, int32 vy, int32 omega)
+void Mecanum_Move(int32 target_vx, int32 target_vy, int32 target_omega)
 {
+    /* ==================== 底层航向自动锁定 (开始运动一次) ==================== */
+    /* 收到非零运动指令视为"开始运动": 若当前尚未锁定, 立即以当前航向为基准
+     * 锁定一次, 使小车在本段运动中自动保持直线/朝向。
+     * 解锁由 Motor_Heading_AutoUpdate() 在小车停稳进死区后完成。 */
+    if ((target_vx != 0 || target_vy != 0 || target_omega != 0) && !Heading_Is_Locked())
+    {
+        Heading_Lock();
+    }
 
     /* ==================== 逆运动学计算 (O型安装) ==================== */
-    int32 speed_L1 = vy - vx - omega; /* 左前轮 */
-    int32 speed_R1 = vy + vx + omega; /* 右前轮 */
-    int32 speed_L2 = vy + vx - omega; /* 左后轮 */
-    int32 speed_R2 = vy - vx + omega; /* 右后轮 */
+    int32 pos_L1 = target_vy - target_vx - target_omega; /* 左前轮 */
+    int32 pos_R1 = target_vy + target_vx + target_omega; /* 右前轮 */
+    int32 pos_L2 = target_vy + target_vx - target_omega; /* 左后轮 */
+    int32 pos_R2 = target_vy - target_vx + target_omega; /* 右后轮 */
 
     // /* ==================== 等比例缩放 ==================== */
     // /* 找到四个轮速的绝对值最大值 */
@@ -80,16 +106,11 @@ void Mecanum_Move(int32 vx, int32 vy, int32 omega)
     // if (abs_L2 > max_speed) max_speed = abs_L2;
     // if (abs_R2 > max_speed) max_speed = abs_R2;
 
-    /* ==================== 设置各电机速度 ==================== */
-    // Motor_Set(MOTOR_L1_DIR, PWM_CH1_L1, speed_L1);
-    // Motor_Set(MOTOR_R1_DIR, PWM_CH2_R1, speed_R1);
-    // Motor_Set(MOTOR_L2_DIR, PWM_CH3_L2, speed_L2);
-    // Motor_Set(MOTOR_R2_DIR, PWM_CH4_R2, speed_R2);
-
-    Cascade_PID_Set_Target(CASCADE_CH_L1, speed_L1);
-    Cascade_PID_Set_Target(CASCADE_CH_L2, speed_L2);
-    Cascade_PID_Set_Target(CASCADE_CH_R1, speed_R1);
-    Cascade_PID_Set_Target(CASCADE_CH_R2, speed_R2);
+    /* ==================== 设置各轮位置目标 ==================== */
+    Cascade_PID_Set_Target(CASCADE_CH_L1, pos_L1);
+    Cascade_PID_Set_Target(CASCADE_CH_L2, pos_L2);
+    Cascade_PID_Set_Target(CASCADE_CH_R1, pos_R1);
+    Cascade_PID_Set_Target(CASCADE_CH_R2, pos_R2);
 }
 
 /*********************************************************************************************************************
@@ -104,122 +125,125 @@ void Motor_Stop(void)
 }
 
 /*********************************************************************************************************************
- * 函数名称: Car_Forward
- * 函数功能: 前进
+ * 函数名称: Motor_Heading_AutoUpdate
+ * 函数功能: 底层航向自动锁定管理 (每个控制周期调用一次)
+ *
+ * 说明:
+ *   与 Mecanum_Move 的自动锁定配套使用, 完成"停下来后进入死区就解锁"的逻辑。
+ *   当四轮全部进入位置死区 (sync_stop.all_locked=1, 小车已停稳) 且当前处于
+ *   航向锁定状态时, 调用 Heading_Unlock() 解除航向锁定。解锁后 Heading_Is_Locked()
+ *   返回 0, 使下一次 Mecanum_Move 运动可重新触发 Heading_Lock()。
+ *
+ *   必须在 Motor_Task 的 10ms 控制周期中调用 (在 Cascade_PID_Calculate 之后),
+ *   以便 sync_stop.all_locked 已被本周期的模糊位置PID更新。
+ *
+ *   ★ 必须排除原地旋转 (IMU660RB_Is_Rotating):
+ *     Heading_Rotate() 同样在底层置 g_heading_locked=1 锁定航向, 而旋转期间
+ *     cascade_step 旁路位置环、不调用 Fuzzy_PID_Calculate, sync_stop.all_locked
+ *     保持旋转前的旧值(常为1)。若不排除, 旋转一启动就会被本函数误解锁,
+ *     连带 g_rotating 被清零、旋转中止。旋转完成后 g_rotating=0, 小车停稳进
+ *     死区时才允许正常解锁。
  ********************************************************************************************************************/
-void Car_Forward(int32 speed)
+void Motor_Heading_AutoUpdate(void)
 {
-    Mecanum_Move(0, speed, 0);
+    if (Heading_Is_Locked() && sync_stop.all_locked && !IMU660RB_Is_Rotating())
+    {
+        Heading_Unlock();
+    }
+}
+
+/*********************************************************************************************************************
+ * 函数名称: Car_Forward
+ * 函数功能: 前进 (目标编码器脉冲数)
+ * 参数说明: pulses = 正向位移目标 (编码器脉冲, 正值)
+ *          内部调用 Mecanum_Move → Cascade_PID_Set_Target
+ ********************************************************************************************************************/
+void Car_Forward(int32 pulses)
+{
+    Mecanum_Move(0, pulses, 0);
 }
 
 /*********************************************************************************************************************
  * 函数名称: Car_Backward
- * 函数功能: 后退
+ * 函数功能: 后退 (目标编码器脉冲数)
  ********************************************************************************************************************/
-void Car_Backward(int32 speed)
+void Car_Backward(int32 pulses)
 {
-    Mecanum_Move(0, -speed, 0);
+    Mecanum_Move(0, -pulses, 0);
 }
 
 /*********************************************************************************************************************
  * 函数名称: Car_Right
- * 函数功能: 纯右平移 (车头方向不变, 整车向左平移)
- * 轮速分析 (vx=-speed, vy=0, omega=0):
- *   L1 = +speed (正转)    R1 = -speed (反转)
- *   L2 = -speed (反转)    R2 = +speed (正转)
- *   对角轮同向, 相邻轮反向 → 纯左平移
+ * 函数功能: 纯右平移 (目标编码器脉冲数)
+ * 车头方向不变, 整车右移
  ********************************************************************************************************************/
-void Car_Right(int32 speed)
+void Car_Right(int32 pulses)
 {
-    Mecanum_Move(-speed, 0, 0);
+    Mecanum_Move(-pulses, 0, 0);
 }
 
 /*********************************************************************************************************************
  * 函数名称: Car_Left
- * 函数功能: 纯左平移 (车头方向不变, 整车向右平移)
- * 参数说明:
- * 轮速分析 (vx=+speed, vy=0, omega=0):
- *   L1 = -speed (反转)    R1 = +speed (正转)
- *   L2 = +speed (正转)    R2 = -speed (反转)
- *   对角轮同向, 相邻轮反向 → 纯右平移
+ * 函数功能: 纯左平移 (目标编码器脉冲数)
+ * 车头方向不变, 整车左移
  ********************************************************************************************************************/
-void Car_Left(int32 speed)
+void Car_Left(int32 pulses)
 {
-    Mecanum_Move(speed, 0, 0);
+    Mecanum_Move(pulses, 0, 0);
 }
 
 /*********************************************************************************************************************
  * 函数名称: Car_FrontLeft
  * 函数功能: 左前方 45° 斜移
- * 参数说明:
- * 轮速分析 (vx=-speed, vy=+speed, omega=0):
- *   L1 = speed + speed = 2·speed (正转)    R1 = -speed + speed = 0
- *   L2 = -speed + speed = 0                R2 = speed + speed = 2·speed (正转)
- *   R1和L2停止, L1和R2正转 → 左前45°平移 (等比例缩放后实际为speed)
  ********************************************************************************************************************/
-void Car_FrontLeft(int32 speed)
+void Car_FrontLeft(int32 pulses)
 {
-    Mecanum_Move(-speed, speed, 0);
+    Mecanum_Move(-pulses, pulses, 0);
 }
 
 /*********************************************************************************************************************
  * 函数名称: Car_FrontRight
  * 函数功能: 右前方 45° 斜移
- * 参数说明:
- * 轮速分析 (vx=+speed, vy=+speed, omega=0):
- *   L1 = speed - speed = 0                 R1 = speed + speed = 2·speed (正转)
- *   L2 = speed + speed = 2·speed (正转)    R2 = speed - speed = 0
- *   L1和R2停止, R1和L2正转 → 右前45°平移 (等比例缩放后实际为speed)
  ********************************************************************************************************************/
-void Car_FrontRight(int32 speed)
+void Car_FrontRight(int32 pulses)
 {
-    Mecanum_Move(speed, speed, 0);
+    Mecanum_Move(pulses, pulses, 0);
 }
 
 /*********************************************************************************************************************
  * 函数名称: Car_RearLeft
  * 函数功能: 左后方 45° 斜移
  ********************************************************************************************************************/
-void Car_RearLeft(int32 speed)
+void Car_RearLeft(int32 pulses)
 {
-    Mecanum_Move(-speed, -speed, 0);
+    Mecanum_Move(-pulses, -pulses, 0);
 }
 
 /*********************************************************************************************************************
  * 函数名称: Car_RearRight
  * 函数功能: 右后方 45° 斜移
  ********************************************************************************************************************/
-void Car_RearRight(int32 speed)
+void Car_RearRight(int32 pulses)
 {
-    Mecanum_Move(speed, -speed, 0);
+    Mecanum_Move(pulses, -pulses, 0);
 }
 
 /*********************************************************************************************************************
  * 函数名称: Car_Rotate_CCW
  * 函数功能: 原地逆时针旋转 (俯视)
- * 参数说明:
- * 轮速分析 (vx=0, vy=0, omega=+speed):
- *   L1 = -speed (反转)    R1 = +speed (正转)
- *   L2 = -speed (反转)    R2 = +speed (正转)
- *   左侧轮反转, 右侧轮正转 → 原地逆时针旋转
  ********************************************************************************************************************/
-void Car_Rotate_CCW(int32 speed)
+void Car_Rotate_CCW(int32 pulses)
 {
-    Mecanum_Move(0, 0, speed);
+    Mecanum_Move(0, 0, pulses);
 }
 
 /*********************************************************************************************************************
  * 函数名称: Car_Rotate_CW
  * 函数功能: 原地顺时针旋转 (俯视)
- * 参数说明:
- * 轮速分析 (vx=0, vy=0, omega=-speed):
- *   L1 = +speed (正转)    R1 = -speed (反转)
- *   L2 = +speed (正转)    R2 = -speed (反转)
- *   左侧轮正转, 右侧轮反转 → 原地顺时针旋转
  ********************************************************************************************************************/
-void Car_Rotate_CW(int32 speed)
+void Car_Rotate_CW(int32 pulses)
 {
-    Mecanum_Move(0, 0, -speed);
+    Mecanum_Move(0, 0, -pulses);
 }
 
 /**

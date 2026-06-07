@@ -50,58 +50,64 @@
 void Motor_Init(void);
 
 
-void Mecanum_Move(int32 vx, int32 vy, int32 omega);
+void Mecanum_Move(int32 target_vx, int32 target_vy, int32 target_omega);
 
 
-void Motor_Set(gpio_pin_enum dir_pin, pwm_channel_enum pwm_pin, int32 speed);
+void Motor_Set(gpio_pin_enum dir_pin, pwm_channel_enum pwm_pin, int32 pwm);
 
 /**
  * @brief  紧急停车, 所有电机立即停止
  */
 void Motor_Stop(void);
 
+/**
+ * @brief  底层航向自动锁定管理 (每 10ms 控制周期调用一次)
+ *
+ * 与 Mecanum_Move 的自动锁定配套: 小车停稳进入死区 (sync_stop.all_locked)
+ * 后自动调用 Heading_Unlock() 解除航向锁定。
+ * 应在 Motor_Task 中 Cascade_PID_Calculate() 之后调用。
+ */
+void Motor_Heading_AutoUpdate(void);
+
 /* ========================= 便捷运动函数 ========================= */
 
 /**
  * @brief  前进
- * @param  speed  速度, 范围 [0, 10000]
+ * @param  pulses  目标编码器脉冲数 (位置，非速度)
+ *                 正值=前进, 内部走 Mecanum_Move → Cascade_PID_Set_Target
+ *                 1024线编码器4倍频 = 4096计数/转
  */
-void Car_Forward(int32 speed);
+void Car_Forward(int32 pulses);
 
 /**
  * @brief  后退
- * @param  speed  速度, 范围 [0, 10000]
+ * @param  pulses  目标编码器脉冲数 (位置，非速度), 正值=后退
  */
-void Car_Backward(int32 speed);
+void Car_Backward(int32 pulses);
 
 /**
  * @brief  纯左平移
- * @param  speed  速度, 范围 [0, 10000]
+ * @param  pulses  目标编码器脉冲数 (位置，非速度), 正值=左移
  */
-void Car_Left(int32 speed);
+void Car_Left(int32 pulses);
 
 /**
  * @brief  纯右平移
- * @param  speed  速度, 范围 [0, 10000]
+ * @param  pulses  目标编码器脉冲数 (位置，非速度), 正值=右移
  */
-void Car_Right(int32 speed);
+void Car_Right(int32 pulses);
 
-void Car_FrontLeft(int32 speed);
+void Car_FrontLeft(int32 pulses);
 
+void Car_FrontRight(int32 pulses);
 
-void Car_FrontRight(int32 speed);
+void Car_RearLeft(int32 pulses);
 
+void Car_RearRight(int32 pulses);
 
-void Car_RearLeft(int32 speed);
+void Car_Rotate_CCW(int32 pulses);
 
-
-void Car_RearRight(int32 speed);
-
-
-void Car_Rotate_CCW(int32 speed);
-
-
-void Car_Rotate_CW(int32 speed);
+void Car_Rotate_CW(int32 pulses);
 
 void headingPidOmegaMove(float omega);
 

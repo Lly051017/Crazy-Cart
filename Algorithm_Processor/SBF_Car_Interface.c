@@ -1,0 +1,1207 @@
+/**
+ * @file  SBF_Car_Interface.c
+ * @brief SBF 路径规划算法 → 小车运动控制底层 桥接层实现
+ * @author RT1064
+ * @date  2026
+ *
+ * 详见 SBF_Car_Interface.h 头文件注释。
+ */
+
+#include "SBF_Car_Interface.h"
+#include "SBF.h"
+#include "PID.h"
+#include "Fuzzy_Pid.h"
+#include "IMU660RB.h"
+#include "Motor.h"
+#include "FreeRTOS.h"
+#include "task.h"
+#include "zf_common_headfile.h"
+
+#include <stdio.h>
+#include <stdarg.h>
+
+/* ================================================================
+ *  SECTION A: 配置 & 常量
+ * ================================================================ */
+
+static SBF_Config g_config = SBF_CONFIG_DEFAULT;
+
+/**
+ * @brief 麦克纳姆轮运动学符号映射表
+ * s_mecanumSign[dir][wheel]: wheel 0=L1, 1=L2, 2=R1, 3=R2
+ *
+ * 前进: 四轮正转 {+1,+1,+1,+1}    后退: 四轮反转 {-1,-1,-1,-1}
+ * 左移: L1反,L2正,R1正,R2反 {-1,+1,+1,-1}
+ * 右移: L1正,L2反,R1反,R2正 {+1,-1,-1,+1}
+ */
+static const int8_t s_mecanumSign[4][4] = {
+    /* DIR_UP    */ { 1,  1,  1,  1},
+    /* DIR_DOWN  */ {-1, -1, -1, -1},
+    /* DIR_LEFT  */ {-1,  1,  1, -1},
+    /* DIR_RIGHT */ { 1, -1, -1,  1}
+};
+
+void SBF_SetConfig(const SBF_Config *cfg)
+{
+    if (cfg != NULL) {
+        g_config = *cfg;
+    } else {
+        SBF_Config def = SBF_CONFIG_DEFAULT;
+        g_config = def;
+    }
+}
+
+SBF_Config SBF_GetConfig(void) { return g_config; }
+
+/* ================================================================
+ *  SECTION B: 日志系统
+ * ================================================================ */
+
+static SBF_LogFn s_logFn = NULL;
+
+void SBF_SetLogCallback(SBF_LogFn fn) { s_logFn = fn; }
+
+static void Log(uint8_t level, const char *fmt, ...)
+{
+    if (level > g_config.logLevel) return;
+    char buf[128];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+    if (s_logFn) s_logFn(buf);
+    else         printf("%s", buf);
+}
+
+/* ================================================================
+ *  SECTION C: 内部状态
+ * ================================================================ */
+
+static SBF_MoveState_t s_moveState      = SBF_MOVE_IDLE;
+static SBF_Phase_t     s_phase          = SBF_PHASE_IDLE;
+static SBF_Error_t     s_lastError      = SBF_OK;
+static volatile uint8_t s_abortFlag     = 0;
+static SokobanPlan     s_plan;
+static uint8_t         s_planCached     = 0;
+static uint8_t         s_runtimeGrid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
+static GridPos         s_carPos;
+static Direction       s_currentHeading = DIR_UP;
+static uint8_t         s_gridW = GRID_WIDTH_MAX;
+static uint8_t         s_gridH = GRID_HEIGHT_MAX;
+
+/* 本地 BFS 队列 */
+static GridPos s_localBfsQ[GRID_WIDTH_MAX * GRID_HEIGHT_MAX];
+
+/* ── 运动段队列（预计算 + 连续执行，消除卡顿）── */
+static SBF_MotionSegment s_motionQueue[SBF_MAX_SEGMENTS];   /* 运动段数据 */
+static uint16_t s_motionCount          = 0;   /* 队列总段数 */
+static uint16_t s_motionIndex          = 0;   /* 当前执行到的段索引 */
+static int32_t  s_segmentCumulTarget[SBF_MAX_SEGMENTS][4];  /* 每段完成时的四轮累计绝对目标 */
+static uint8_t  s_segmentNeedTurn[SBF_MAX_SEGMENTS];        /* 每段执行前是否需要180°掉头 */
+static uint8_t  s_queueActive          = 0;   /* 1=队列自动推进 / 0=单段模式 */
+
+/* ================================================================
+ *  SECTION D: 网格管理
+ * ================================================================ */
+
+/**
+ * @brief 初始化运行时网格 — 从源地图深拷贝
+ */
+static void RuntimeGrid_Init(uint8_t src[GRID_WIDTH_MAX][GRID_HEIGHT_MAX])
+{
+    for (uint8_t x = 0; x < GRID_WIDTH_MAX; x++)
+        for (uint8_t y = 0; y < GRID_HEIGHT_MAX; y++)
+            s_runtimeGrid[x][y] = src[x][y];
+}
+
+/**
+ * @brief 运行时网格: 移动箱子到新位置
+ *
+ * 箱子原位置清空 → 新位置设为 GRID_BOX。
+ * 用于普通推动（非送达）。
+ */
+static void RuntimeGrid_MoveBox(GridPos from, GridPos to)
+{
+    s_runtimeGrid[from.x][from.y] = GRID_EMPTY;
+    s_runtimeGrid[to.x][to.y]     = GRID_BOX;
+}
+
+/**
+ * @brief 运行时网格: 箱子送达目的地（消失）
+ *
+ * 箱子原位置 + 目的地格均清空为 GRID_EMPTY。
+ * 箱子已送达，不再占用格子。
+ */
+static void RuntimeGrid_DeliverBox(GridPos boxFrom, GridPos boxTo)
+{
+    s_runtimeGrid[boxFrom.x][boxFrom.y] = GRID_EMPTY;
+    s_runtimeGrid[boxTo.x][boxTo.y]     = GRID_EMPTY;
+}
+
+/**
+ * @brief 判断格子是否可行走
+ *
+ * 可行走的条件: 格子在边界内，且为 GRID_EMPTY 或 GRID_TARGET。
+ * 注意: GRID_TARGET（目的地）对小车来说也是可通行的。
+ */
+static uint8_t IsCellWalkable(GridPos p)
+{
+    if (!SBF_IsValidPos(p, s_gridW, s_gridH)) return 0;
+    uint8_t cell = s_runtimeGrid[p.x][p.y];
+    return (cell == GRID_EMPTY || cell == GRID_TARGET);
+}
+
+/**
+ * @brief 构建 BFS 行走地图: 将所有 GRID_BOX 标为 GRID_OBSTACLE
+ */
+/**
+ * @brief 构建 BFS 行走地图 — 将所有箱子视为障碍物
+ *
+ * 小车行走时不能穿过箱子所在格子，因此将运行时网格中所有 GRID_BOX
+ * 替换为 GRID_OBSTACLE，其余格子保持不变。
+ *
+ * @param[out] walkGrid 输出的行走地图，箱子格=障碍物
+ */
+static void BuildWalkGrid(uint8_t walkGrid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX])
+{
+    for (uint8_t x = 0; x < s_gridW; x++)
+        for (uint8_t y = 0; y < s_gridH; y++)
+            walkGrid[x][y] = (s_runtimeGrid[x][y] == GRID_BOX)
+                           ? GRID_OBSTACLE : s_runtimeGrid[x][y];
+}
+
+/**
+ * @brief BFS 寻找离小车最近的、与 target 相邻的可通行格（关卡二识别用）
+ */
+static uint8_t FindNearestAdjacentCell(GridPos target, GridPos *adj)
+{
+    uint8_t walkGrid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
+    BuildWalkGrid(walkGrid);
+
+    if (!SBF_IsValidPos(s_carPos, s_gridW, s_gridH)) return 0;
+    if (walkGrid[s_carPos.x][s_carPos.y] == GRID_OBSTACLE) return 0;
+
+    uint16_t head = 0, tail = 0;
+    static uint8_t s_visited[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
+    for (uint8_t x = 0; x < s_gridW; x++)
+        for (uint8_t y = 0; y < s_gridH; y++)
+            s_visited[x][y] = 0;
+
+    s_localBfsQ[tail++] = s_carPos;
+    s_visited[s_carPos.x][s_carPos.y] = 1;
+
+    while (head < tail) {
+        GridPos cur = s_localBfsQ[head++];
+        for (uint8_t d = 0; d < 4; d++) {
+            GridPos nb = {cur.x + SBF_DirOffset[d].x,
+                          cur.y + SBF_DirOffset[d].y};
+            if (nb.x == target.x && nb.y == target.y) {
+                *adj = cur;
+                return 1;
+            }
+        }
+        for (uint8_t d = 0; d < 4; d++) {
+            GridPos nb = {cur.x + SBF_DirOffset[d].x,
+                          cur.y + SBF_DirOffset[d].y};
+            if (!SBF_IsValidPos(nb, s_gridW, s_gridH)) continue;
+            if (walkGrid[nb.x][nb.y] == GRID_OBSTACLE) continue;
+            if (s_visited[nb.x][nb.y]) continue;
+            s_visited[nb.x][nb.y] = 1;
+            s_localBfsQ[tail++] = nb;
+        }
+    }
+    return 0;
+}
+
+/* ================================================================
+ *  SECTION E: 运动控制
+ *
+ *  单段模式: GridMove_Start(dir,cells) + GridMove_Wait()
+ *            用于 WalkTo 和识别阶段。
+ *  队列模式: 预计算全部段 → MotionQueue_Build/Begin → 自动推进
+ *            用于 ExecutePushSequence，编码器不清零，消除段间停顿。
+ * ================================================================ */
+
+/**
+ * @brief 单段模式阻塞等待（内部封装）
+ *
+ * 轮询 s_moveState，阻塞直到当前段完成。
+ * 仅在单段模式（WalkTo / ExecuteSinglePush）中使用。
+ */
+static void GridMove_Wait(void) { SBF_GridMove_Wait(); }
+
+/**
+ * @brief 更新小车逻辑坐标（用于路径规划跟踪）
+ *
+ * 根据运动方向和格数推算小车在网格中的新位置。
+ * 注意: 此函数仅更新逻辑坐标，不触发物理移动。
+ */
+static void UpdateCarPos(Direction dir, uint8_t cells)
+{
+    s_carPos.x += SBF_DirOffset[dir].x * (int8_t)cells;
+    s_carPos.y += SBF_DirOffset[dir].y * (int8_t)cells;
+}
+
+/* ── 单段模式 ── */
+
+/**
+ * @brief 启动 N 格网格移动（单段模式）
+ *
+ * 直接调用已验证的 Car_Forward/Backward/Left/Right 接口，
+ * 内部走 Mecanum_Move → Cascade_PID_Set_Target 位置串级闭环。
+ *
+ * 映射（车头 = DIR_RIGHT）:
+ *   DIR_RIGHT → Car_Forward    DIR_LEFT → Car_Backward
+ *   DIR_UP    → Car_Left       DIR_DOWN  → Car_Right
+ */
+static void GridMove_Start(Direction dir, uint8_t cells)
+{
+    if (dir > DIR_RIGHT || cells == 0) return;
+    int32_t dist = (int32_t)cells * g_config.gridCellPulses;
+
+    Cascade_PID_Clear_Position(0xFF);
+
+    switch (dir) {
+        case DIR_RIGHT: Car_Forward(dist);  break;
+        case DIR_LEFT:  Car_Backward(dist); break;
+        case DIR_UP:    Car_Left(dist);     break;
+        case DIR_DOWN:  Car_Right(dist);    break;
+        default: return;
+    }
+
+    s_queueActive = 0;
+    s_moveState   = SBF_MOVE_RUNNING;
+    Log(2, "[SBF] GridMove_Start: dir=%s cells=%d dist=%ld\r\n",
+        SBF_HeadingName(dir), cells, (long)dist);
+}
+
+/* ── 队列模式（连续执行）── */
+
+/**
+ * @brief 预计算运动队列 — 将运动段转为四轮累计绝对目标
+ *
+ * 核心设计思路（消除段间停顿的关键）:
+ *   传统做法: 每段清零编码器 → 重新设目标 → 等待锁住 → 下一段
+ *           这会导致段间 100-200ms 停顿。
+ *   当前做法: 预计算每段完成时的累计脉冲数（不清零），编码器连续累加，
+ *           只需在段间动态切换 PID 目标值，实现零停顿。
+ *
+ * 以 4 段队列 {UP,2} {RIGHT,2} {DOWN,2} {LEFT,2} 为例:
+ *   段1: cumul = [+2,+2,+2,+2]  → L1/L2/R1/R2 目标 = +2 格
+ *   段2: cumul = [+2,+2,+4,+0]  → R1 多 +2 格（右移: L1不变, R1前进）
+ *   段3: cumul = [+0,+0,+4,+0]  → L1/L2 回退 2 格（后退: 四轮反转到原点）
+ *   段4: cumul = [+0,-2,+2,-2]  → 继续累加
+ *
+ * @param segments     压缩后的运动段序列
+ * @param count        段数
+ * @param startHeading 初始车头朝向
+ */
+static void MotionQueue_Build(const SBF_MotionSegment *segments, uint16_t count,
+                              Direction startHeading)
+{
+    s_motionCount = count;
+    s_motionIndex = 0;
+    for (uint16_t i = 0; i < count; i++)
+        s_motionQueue[i] = segments[i];
+
+    int32_t cumul[4] = {0, 0, 0, 0};
+    Direction heading = startHeading;
+
+    for (uint16_t i = 0; i < count; i++) {
+        Direction dir = segments[i].dir;
+        int32_t dist = (int32_t)segments[i].cells * g_config.gridCellPulses;
+
+        /* 如果下一段方向与当前车头相反 → 需要原地 180° 掉头 */
+        s_segmentNeedTurn[i] = (dir == SBF_GetReverseDir(heading)) ? 1 : 0;
+
+        /* 按麦克纳姆轮运动学符号累加: s_mecanumSign[dir][wheel] * 距离 */
+        cumul[0] += (int32_t)s_mecanumSign[dir][0] * dist;
+        cumul[1] += (int32_t)s_mecanumSign[dir][1] * dist;
+        cumul[2] += (int32_t)s_mecanumSign[dir][2] * dist;
+        cumul[3] += (int32_t)s_mecanumSign[dir][3] * dist;
+
+        for (uint8_t w = 0; w < 4; w++)
+            s_segmentCumulTarget[i][w] = cumul[w];
+
+        heading = dir;  /* 更新当前车头朝向 */
+    }
+    Log(1, "[SBF] 运动队列已构建: %d 段\r\n", count);
+}
+
+/** @brief 启动队列第一段 */
+static void MotionQueue_Begin(void)
+{
+    Cascade_PID_Clear_Position(0xFF);
+    Cascade_PID_Set_Target(CASCADE_CH_L1, s_segmentCumulTarget[0][0]);
+    Cascade_PID_Set_Target(CASCADE_CH_L2, s_segmentCumulTarget[0][1]);
+    Cascade_PID_Set_Target(CASCADE_CH_R1, s_segmentCumulTarget[0][2]);
+    Cascade_PID_Set_Target(CASCADE_CH_R2, s_segmentCumulTarget[0][3]);
+
+    s_motionIndex = 0;
+    s_queueActive = 1;
+    s_moveState   = SBF_MOVE_RUNNING;
+    Log(1, "[SBF] 运动队列开始: 段 1/%d dir=%s\r\n",
+        s_motionCount, SBF_HeadingName(s_motionQueue[0].dir));
+}
+
+/* ── 公共接口 ── */
+
+SBF_MoveState_t SBF_GridMove_Get_State(void) { return s_moveState; }
+uint8_t SBF_GridMove_Is_Done(void) { return (s_moveState == SBF_MOVE_DONE) ? 1u : 0u; }
+
+/**
+ * @brief 周期更新 (Motor_Task 10ms)
+ *
+ * 调用方: Motor_Task 每 10ms 调用一次。
+ * 调用链: IMU 姿态更新 → PID 级联计算 → 四轮驱动输出 → 到位检测。
+ *
+ * 双模式行为:
+ *   - 单段模式: 四轮锁住 → 直接设 SBF_MOVE_DONE，由调用方轮询
+ *   - 队列模式: 当前段到位 → 自动推进下一段（含掉头），不清零编码器
+ */
+void SBF_GridMove_Update(void)
+{
+    /* ① IMU 航向融合 + PID 级联计算 + 电机输出 */
+    Heading_Update();
+    Cascade_PID_Calculate(0xFF);
+    Cascade_PID_Drive_All_Motor();
+
+    /* ② 四轮位置环是否全部锁住（到达目标）？ */
+    if (!(Fuzzy_PID_Is_Locked(CASCADE_CH_L1) &&
+          Fuzzy_PID_Is_Locked(CASCADE_CH_L2) &&
+          Fuzzy_PID_Is_Locked(CASCADE_CH_R1) &&
+          Fuzzy_PID_Is_Locked(CASCADE_CH_R2)))
+        return;  /* 还未到位，等待下次更新 */
+
+    /* ③ 单段模式 → 直接完成 */
+    if (!s_queueActive) {
+        s_moveState = SBF_MOVE_DONE;
+        return;
+    }
+
+    /* ④ 队列模式 → 更新逻辑坐标 + 车头朝向 */
+    {
+        const SBF_MotionSegment *seg = &s_motionQueue[s_motionIndex];
+        UpdateCarPos(seg->dir, seg->cells);
+        s_currentHeading = seg->dir;
+    }
+    Log(2, "[SBF] 段 %d/%d 完成\r\n", s_motionIndex + 1, s_motionCount);
+
+    /* ⑤ 检查是否全部完成 */
+    uint16_t next = s_motionIndex + 1;
+    if (next >= s_motionCount) {
+        s_moveState   = SBF_MOVE_DONE;
+        s_queueActive = 0;
+        Log(1, "[SBF] 运动队列全部 %d 段完成\r\n", s_motionCount);
+        return;
+    }
+
+    /* ⑥ 掉头检查: 如果下一段方向与当前车头相反 → 原地 180° 旋转 */
+    if (s_segmentNeedTurn[next]) {
+        Log(2, "[SBF] 段间掉头 180°\r\n");
+        Cascade_PID_Clear_Position(0xFF);
+        Heading_Rotate(180.0f);
+        while (IMU660RB_Is_Rotating()) {
+            Heading_Update();
+            Cascade_PID_Calculate(0xFF);
+            Cascade_PID_Drive_All_Motor();
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
+        s_currentHeading = SBF_GetReverseDir(s_currentHeading);
+        Cascade_PID_Clear_Position(0xFF);  /* 掉头后清零编码器，重新累计 */
+    }
+
+    /* ⑦ 设定下一段累计目标（不清零，编码器连续累加 → 零停顿） */
+    Cascade_PID_Set_Target(CASCADE_CH_L1, s_segmentCumulTarget[next][0]);
+    Cascade_PID_Set_Target(CASCADE_CH_L2, s_segmentCumulTarget[next][1]);
+    Cascade_PID_Set_Target(CASCADE_CH_R1, s_segmentCumulTarget[next][2]);
+    Cascade_PID_Set_Target(CASCADE_CH_R2, s_segmentCumulTarget[next][3]);
+
+    s_motionIndex = next;
+    Log(2, "[SBF] 推进到段 %d/%d\r\n", next + 1, s_motionCount);
+}
+
+void SBF_GridMove_Wait(void)
+{
+    while (s_moveState == SBF_MOVE_RUNNING)
+        vTaskDelay(pdMS_TO_TICKS(10));
+}
+
+/**
+ * @brief 紧急中止当前网格运动，立即停车并复位所有运动状态
+ *
+ * 清除级联PID位置积分、停止电机、将运动状态置为空闲，
+ * 并中断运动队列的连续执行，设置中止标志以通知调用方。
+ *
+ * @note 调用后需检查 s_abortFlag 或通过 SBF_ExecutePushSequence 的返回逻辑
+ *       判断是否已被中止，避免继续执行后续推箱步骤。
+ */
+void SBF_GridMove_Abort(void)
+{
+    Cascade_PID_Clear_Position(0xFF);
+    Motor_Stop();
+    s_moveState   = SBF_MOVE_IDLE;
+    s_queueActive = 0;
+    s_motionCount = 0;
+    s_abortFlag   = 1;
+    Log(1, "[SBF] GridMove_Abort: 紧急中止\r\n");
+}
+
+/**
+ * @brief 原地 180° 掉头
+ *
+ * 调用 Heading_Rotate 启动旋转，轮询 IMU660RB_Is_Rotating 等待完成。
+ * 完成后更新 s_currentHeading 为反向。
+ */
+static void Turn_180(void)
+{
+    Log(2, "[SBF] Turn_180: 原地旋转 180°\r\n");
+    Heading_Rotate(180.0f);
+    while (IMU660RB_Is_Rotating())
+        vTaskDelay(pdMS_TO_TICKS(10));
+    s_currentHeading = SBF_GetReverseDir(s_currentHeading);
+}
+
+/**
+ * @brief 旋转小车使其面向目标格（关卡二识别用）
+ *
+ * 根据当前坐标和目标坐标计算旋转角度，调用 Heading_Rotate 执行旋转。
+ * 完成后更新 s_currentHeading 为朝向目标的网格方向。
+ */
+static void Face_Target(GridPos target)
+{
+    float angleDeg = SBF_FacingAngleDeg(s_carPos, target);
+    Log(2, "[SBF] Face_Target: 旋转 %.1f° 面向 (%d,%d)\r\n",
+        angleDeg, target.x, target.y);
+    Heading_Rotate(angleDeg);
+    while (IMU660RB_Is_Rotating())
+        vTaskDelay(pdMS_TO_TICKS(10));
+    s_currentHeading = SBF_FaceDir(s_carPos, target);
+}
+
+/* ================================================================
+ *  SECTION F: 路径工具
+ * ================================================================ */
+
+/**
+ * @brief 路径压缩 — 将逐格路径合并为方向+格数段
+ *
+ * 输入: path = [A, B, C, D, E]，其中 A→B→C 方向相同(UP)、C→D 方向不同
+ * 输出: segments = [{UP,2}, {RIGHT,1}, ...]
+ *
+ * 意义: 减少运动段数 → 减少 PID 目标切换次数 → 消除段间停顿
+ *
+ * @param path      BFS 返回的逐格路径
+ * @param len       路径长度（格数）
+ * @param[out] segments 输出压缩后的运动段数组
+ * @return 压缩后的段数，0=失败
+ */
+static uint16_t CompressPath(const GridPos *path, uint16_t len,
+                             SBF_PathSegment *segments)
+{
+    if (path == NULL || segments == NULL || len < 2) return 0;
+    uint16_t segCount = 0;
+    Direction cur_dir = SBF_GetHeading(path[0], path[1]);
+    uint8_t   count   = 1;
+
+    for (uint16_t i = 1; i + 1 < len; i++) {
+        Direction dir = SBF_GetHeading(path[i], path[i + 1]);
+        if (dir == cur_dir) { count++; }
+        else {
+            if (segCount < SBF_MAX_SEGMENTS) {
+                segments[segCount].dir = cur_dir;
+                segments[segCount].cells = count;
+                segCount++;
+            }
+            cur_dir = dir;
+            count = 1;
+        }
+    }
+    /* 收尾最后一段 */
+    if (segCount < SBF_MAX_SEGMENTS) {
+        segments[segCount].dir = cur_dir;
+        segments[segCount].cells = count;
+        segCount++;
+    }
+    return segCount;
+}
+
+/* ================================================================
+ *  SECTION G: 行走 & 推动执行
+ * ================================================================ */
+
+static GridPos       s_walkPath[SBF_MAX_PATH];
+static SBF_PathSegment s_segments[SBF_MAX_SEGMENTS];
+
+/**
+ * @brief WalkTo — 单段模式走到目标格
+ *
+ * 用于识别阶段和逐段行走。内部调用 GridMove_Start + Wait。
+ */
+static uint8_t WalkTo(GridPos target)
+{
+    Log(1, "[SBF] WalkTo (%d,%d) → (%d,%d)\r\n",
+        s_carPos.x, s_carPos.y, target.x, target.y);
+    if (s_carPos.x == target.x && s_carPos.y == target.y) return 1;
+
+    uint8_t walkGrid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
+    BuildWalkGrid(walkGrid);
+
+    uint16_t pathLen = 0;
+    if (!SBF_FindWalkPath(walkGrid, s_gridW, s_gridH,
+                          s_carPos, target, s_walkPath, &pathLen)) {
+        Log(1, "[SBF] WalkTo 失败: 无路径\r\n");
+        return 0;
+    }
+
+    uint16_t segCount = CompressPath(s_walkPath, pathLen, s_segments);
+    Log(2, "[SBF] WalkTo: %d 格 → %d 段\r\n", pathLen, segCount);
+
+    for (uint16_t i = 0; i < segCount; i++) {
+        if (s_abortFlag) return 0;
+        Direction dir   = s_segments[i].dir;
+        uint8_t   cells = s_segments[i].cells;
+        if (dir == SBF_GetReverseDir(s_currentHeading)) Turn_180();
+        GridMove_Start(dir, cells);
+        GridMove_Wait();
+        UpdateCarPos(dir, cells);
+        s_currentHeading = dir;
+    }
+    Log(2, "[SBF] WalkTo 到达 (%d,%d)\r\n", s_carPos.x, s_carPos.y);
+    return 1;
+}
+
+/**
+ * @brief ExecuteSinglePush — 单段模式推 1 格
+ */
+static void ExecuteSinglePush(const PushStep *ps)
+{
+    Log(1, "[SBF] Push: 箱(%d,%d) id=%d 推%s%s\r\n",
+        ps->boxFrom.x, ps->boxFrom.y, ps->boxId,
+        SBF_HeadingName(ps->pushDir), ps->delivers ? " [送达!]" : "");
+
+    if (ps->pushDir == SBF_GetReverseDir(s_currentHeading)) Turn_180();
+
+    GridMove_Start(ps->pushDir, 1);
+    GridMove_Wait();
+    s_carPos = ps->boxFrom;
+
+    if (ps->delivers)
+        RuntimeGrid_DeliverBox(ps->boxFrom, ps->boxTo);
+    else
+        RuntimeGrid_MoveBox(ps->boxFrom, ps->boxTo);
+
+    s_currentHeading = ps->pushDir;
+}
+
+/**
+ * @brief 将 BFS 路径转换为 SBF_MotionSegment 序列，追加到队列
+ * @return 追加的段数
+ */
+static uint16_t AppendPathToQueue(const GridPos *path, uint16_t len,
+                                  SBF_SegmentType_t type,
+                                  uint16_t queueOffset)
+{
+    if (len < 2) return 0;
+    uint16_t segCount = CompressPath(path, len, s_segments);
+    for (uint16_t i = 0; i < segCount && (queueOffset + i) < SBF_MAX_SEGMENTS; i++) {
+        s_motionQueue[queueOffset + i].dir   = s_segments[i].dir;
+        s_motionQueue[queueOffset + i].cells = s_segments[i].cells;
+        s_motionQueue[queueOffset + i].type  = type;
+    }
+    return segCount;
+}
+
+/* ================================================================
+ *  SECTION H: 规划缓存
+ * ================================================================ */
+
+uint8_t SBF_CalcPushSequence(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
+                             uint8_t w, uint8_t h,
+                             GridPos carStart, GridPos launchZone)
+{
+    s_phase = SBF_PHASE_PLANNING;
+    s_planCached = 0;
+    uint8_t ok = SBF_SolveAll(grid, w, h, carStart, launchZone, &s_plan);
+    if (ok) {
+        s_planCached = 1;
+        Log(1, "[SBF] 规划完成: %d 箱, %d 步推动\r\n",
+            s_plan.boxCount, s_plan.pushCount);
+    } else {
+        Log(1, "[SBF] 规划失败: 死局\r\n");
+    }
+    s_phase = s_planCached ? SBF_PHASE_DONE : SBF_PHASE_ERROR;
+    return ok;
+}
+
+void SBF_InvalidatePlanCache(void)
+{
+    s_planCached = 0;
+}
+
+/* ================================================================
+ *  SECTION I: 主执行状态机（连续执行模式）
+ *
+ *  关键优化: 规划阶段预计算全部 BFS 路径 → MotionQueue
+ *           Motor_Task 自动推进，Sokoban_Task 仅等待队列完成。
+ *           消除任务切换和 Clear_Position 造成的段间停顿。
+ * ================================================================ */
+
+SBF_Phase_t  SBF_GetPhase(void)     { return s_phase; }
+SBF_Error_t  SBF_GetLastError(void) { return s_lastError; }
+
+void SBF_RequestAbort(void)
+{
+    s_abortFlag = 1;
+    Log(1, "[SBF] 收到中止请求\r\n");
+}
+
+/**
+ * @brief 预计算全部运动段到队列（核心优化函数）
+ *
+ * 在实际执行前，模拟遍历 s_plan 中的所有推动步骤，预计算:
+ *   ① 从当前小车位置 BFS 寻路到推动站位 → 生成 WalkTo 运动段
+ *   ② 推动 1 格 → 生成 Push 运动段
+ *   ③ 更新模拟网格（箱子位置变化）
+ *   ④ 全部推动完成后 → 追加返回发车区路径
+ *
+ * 关键设计: 使用 simGrid（模拟网格）而非 s_runtimeGrid，确保预计算
+ *           不会影响实际网格状态。simCar/simHeading 跟踪虚拟小车的
+ *           位置和朝向，使 BFS 寻路基于正确的"未来状态"。
+ *
+ * 与旧版（逐段执行）对比:
+ *   - 旧版: 每推一步 → BFS → 走 → 推 → 等锁 → 循环（段间停顿 100-200ms）
+ *   - 新版: 全部 BFS 一次性预计算 → 队列连续执行（零停顿）
+ *
+ * @param startHeading 初始车头朝向（通常 DIR_UP）
+ * @return 队列总段数，0=预计算失败
+ */
+static uint16_t PrecomputeMotionQueue(Direction startHeading)
+{
+    uint16_t qIdx = 0;
+
+    /* 模拟网格: 用于 BFS 寻路，不影响 s_runtimeGrid */
+    uint8_t simGrid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
+    for (uint8_t x = 0; x < s_gridW; x++)
+        for (uint8_t y = 0; y < s_gridH; y++)
+            simGrid[x][y] = s_runtimeGrid[x][y];
+
+    GridPos simCar = s_carPos;
+    Direction simHeading = startHeading;
+
+    for (uint16_t k = 0; k < s_plan.pushCount && qIdx < SBF_MAX_SEGMENTS; k++) {
+        if (s_abortFlag) break;
+        PushStep *ps = &s_plan.push[k];
+
+        /* ① 构建行走地图（箱子=障碍物，小车不能穿过箱子） */
+        uint8_t walkGrid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
+        for (uint8_t x = 0; x < s_gridW; x++)
+            for (uint8_t y = 0; y < s_gridH; y++)
+                walkGrid[x][y] = (simGrid[x][y] == GRID_BOX)
+                               ? GRID_OBSTACLE : simGrid[x][y];
+
+        /* ② BFS 寻路: 小车当前位置 → 推动站位 */
+        uint16_t pathLen = 0;
+        if (!SBF_FindWalkPath(walkGrid, s_gridW, s_gridH,
+                              simCar, ps->carStand, s_walkPath, &pathLen)) {
+            Log(1, "[SBF] 预计算: 无法到达站位 (%d,%d)\r\n",
+                ps->carStand.x, ps->carStand.y);
+            s_lastError = SBF_ERR_NO_PATH;
+            return 0;
+        }
+
+        /* ③ 将 BFS 路径压缩并追加到运动队列 */
+        uint16_t n = AppendPathToQueue(s_walkPath, pathLen, SBF_SEG_WALK, qIdx);
+        qIdx += n;
+
+        /* ④ 更新模拟小车位置和朝向（到达站位） */
+        if (n > 0) {
+            simCar = ps->carStand;
+            simHeading = s_segments[n - 1].dir;  /* 最后一段的方向 */
+        }
+
+        /* ⑤ 追加推动段（1格） */
+        if (qIdx < SBF_MAX_SEGMENTS) {
+            SBF_SegmentType_t t = ps->delivers ? SBF_SEG_DELIVER : SBF_SEG_PUSH;
+            s_motionQueue[qIdx].dir   = ps->pushDir;
+            s_motionQueue[qIdx].cells = 1;
+            s_motionQueue[qIdx].type  = t;
+            qIdx++;
+        }
+
+        /* ⑥ 更新模拟网格 — 箱子移动（或送达消失） */
+        if (ps->delivers) {
+            /* 箱子送达目的地 → 箱子 + 目的地格均清空 */
+            simGrid[ps->boxFrom.x][ps->boxFrom.y] = GRID_EMPTY;
+            simGrid[ps->boxTo.x][ps->boxTo.y]     = GRID_EMPTY;
+        } else {
+            /* 箱子移动到新位置 */
+            simGrid[ps->boxFrom.x][ps->boxFrom.y] = GRID_EMPTY;
+            simGrid[ps->boxTo.x][ps->boxTo.y]     = GRID_BOX;
+        }
+
+        /* ⑦ 更新模拟小车位置 = 箱子原位置（推完后车占箱位） */
+        simCar      = ps->boxFrom;
+        simHeading  = ps->pushDir;
+    }
+
+    /* ⑧ 全部推动完成后 → 追加返回发车区路径 */
+    if (s_plan.returnLen >= 2 && qIdx < SBF_MAX_SEGMENTS) {
+        uint16_t n = AppendPathToQueue(s_plan.returnPath, s_plan.returnLen,
+                                       SBF_SEG_WALK, qIdx);
+        qIdx += n;
+    }
+
+    Log(1, "[SBF] 预计算完成: 共 %d 段\r\n", qIdx);
+    return qIdx;
+}
+
+/**
+ * @brief 推箱子主执行函数 — 规划 + 预计算 + 连续执行
+ *
+ * 调用方: Sokoban_Task（应用层推箱子任务）。
+ *
+ * 执行流程:
+ *   ① 初始化: 运行时网格、小车位置、朝向
+ *   ② 规划:   SBF_SolveAll 求解推动序列（支持缓存）
+ *   ③ 预计算: PrecomputeMotionQueue 一次性生成全部运动段
+ *   ④ 建队:   MotionQueue_Build 将段转为四轮累计目标
+ *   ⑤ 启动:   MotionQueue_Begin 开始执行第一段
+ *   ⑥ 等待:   GridMove_Wait 阻塞等待队列全部完成
+ *             （Motor_Task 每 10ms 调用 SBF_GridMove_Update 自动推进）
+ *   ⑦ 清理:   解锁航向、清缓存、重置状态
+ *
+ * @param grid       初始网格地图
+ * @param w,h        网格宽高
+ * @param carStart   小车起始坐标
+ * @param launchZone 发车区坐标（完成后返回此处）
+ * @return SBF_OK 成功，其他为错误码
+ */
+SBF_Error_t SBF_ExecutePushSequence(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
+                                    uint8_t w, uint8_t h,
+                                    GridPos carStart, GridPos launchZone)
+{
+    s_lastError = SBF_OK;
+    s_abortFlag = 0;
+    s_gridW = w;
+    s_gridH = h;
+
+    Log(1, "[SBF] ===== 推箱子执行开始 =====\r\n");
+    Log(1, "[SBF] 网格: %dx%d, 1格=%ld脉冲\r\n",
+        w, h, (long)g_config.gridCellPulses);
+
+    /* ── ① 初始化运行时状态 ── */
+    RuntimeGrid_Init(grid);
+    s_carPos          = carStart;
+    s_currentHeading  = DIR_UP;
+    s_moveState       = SBF_MOVE_IDLE;
+
+    /* ── ② 规划推动序列（支持缓存复用）── */
+    s_phase = SBF_PHASE_PLANNING;
+    if (!s_planCached) {
+        if (!SBF_SolveAll(grid, w, h, carStart, launchZone, &s_plan)) {
+            s_phase = SBF_PHASE_ERROR;
+            s_lastError = SBF_ERR_PLAN_FAILED;
+            Log(1, "[SBF] 规划失败\r\n");
+            return s_lastError;
+        }
+        s_planCached = 1;
+    }
+    Log(1, "[SBF] 规划: %d 箱, %d 步推动\r\n",
+        s_plan.boxCount, s_plan.pushCount);
+
+    /* ── ③ 预计算全部运动段 → 运动队列 ── */
+    s_phase = SBF_PHASE_WALKING;
+    uint16_t totalSegs = PrecomputeMotionQueue(DIR_UP);
+    if (totalSegs == 0 && s_lastError != SBF_OK) {
+        s_phase = SBF_PHASE_ERROR;
+        goto cleanup;
+    }
+
+    /* ── ④ 锁定航向 + 构建累计目标 + 启动第一段 ── */
+    Heading_Lock();
+    MotionQueue_Build(s_motionQueue, totalSegs, DIR_UP);
+    MotionQueue_Begin();
+
+    /* ── ⑤ 阻塞等待队列全部完成（Motor_Task 每 10ms 自动推进）── */
+    GridMove_Wait();
+
+    if (s_abortFlag) {
+        s_phase     = SBF_PHASE_ERROR;
+        s_lastError = SBF_ERR_ABORTED;
+    } else {
+        s_phase = SBF_PHASE_DONE;
+        Log(1, "[SBF] ===== 推箱子执行完成 =====\r\n");
+    }
+
+cleanup:
+    Heading_Unlock();
+    s_planCached = 0;    /* 规划缓存一次性使用，执行完清除 */
+    s_moveState  = SBF_MOVE_IDLE;
+    s_queueActive = 0;
+    if (s_phase == SBF_PHASE_ERROR)
+        Log(1, "[SBF] 异常中止: 错误码=%d\r\n", (int)s_lastError);
+    return s_lastError;
+}
+
+/* ================================================================
+ *  SECTION J: Demo 关卡
+ * ================================================================ */
+
+void SBF_Demo_Run_Level1(void)
+{
+    uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
+    SBF_GridInit(grid);
+
+    {
+        GridPos w1 = {5, 5}; SBF_SetObstacle(grid, w1);
+        GridPos w2 = {6, 5}; SBF_SetObstacle(grid, w2);
+        GridPos w3 = {5, 6}; SBF_SetObstacle(grid, w3);
+        GridPos w4 = {6, 6}; SBF_SetObstacle(grid, w4);
+    }
+    {
+        GridPos b1 = {6, 4};  SBF_SetBox(grid, b1);
+        GridPos b2 = {2, 8};  SBF_SetBox(grid, b2);
+        GridPos b3 = {10, 3}; SBF_SetBox(grid, b3);
+    }
+    {
+        GridPos t1 = {9, 7};  SBF_SetTarget(grid, t1);
+        GridPos t2 = {3, 2};  SBF_SetTarget(grid, t2);
+        GridPos t3 = {13, 9}; SBF_SetTarget(grid, t3);
+    }
+
+    GridPos carStart   = {6, 2};
+    GridPos launchZone = {6, 2};
+
+    Log(0, "[Sokoban] ===== 关卡一 推箱子演示开始 =====\r\n");
+    Log(0, "[Sokoban] 网格: %dx%d, 1格=%ld脉冲\r\n",
+        (int)GRID_WIDTH_MAX, (int)GRID_HEIGHT_MAX, (long)g_config.gridCellPulses);
+    Log(0, "[Sokoban] 箱子: (6,4) (2,8) (10,3)  目的地: (9,7) (3,2) (13,9)\r\n");
+    Log(0, "[Sokoban] 小车: (%d,%d)\r\n", carStart.x, carStart.y);
+
+    SBF_Error_t err = SBF_ExecutePushSequence(grid, GRID_WIDTH_MAX,
+                                              GRID_HEIGHT_MAX,
+                                              carStart, launchZone);
+    if (err == SBF_OK)
+        Log(0, "[Sokoban] SUCCESS: 所有箱子已送达!\r\n");
+    else
+        Log(0, "[Sokoban] FAILED: 错误码=%d\r\n", (int)err);
+    Log(0, "[Sokoban] ===== 演示结束 =====\r\n");
+}
+
+void SBF_Demo_Run_Level2(void)
+{
+    uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
+    SBF_GridInit(grid);
+
+    {
+        GridPos w1 = {5, 5}; SBF_SetObstacle(grid, w1);
+        GridPos w2 = {6, 5}; SBF_SetObstacle(grid, w2);
+        GridPos w3 = {5, 6}; SBF_SetObstacle(grid, w3);
+        GridPos w4 = {6, 6}; SBF_SetObstacle(grid, w4);
+    }
+
+    GridPos carStart   = {6, 2};
+    GridPos launchZone = {6, 2};
+
+    Log(0, "[Sokoban] ===== 关卡二 标志配对演示开始 =====\r\n");
+
+    /* ── ① 初始化运行时网格（纯墙体）── */
+    s_gridW = GRID_WIDTH_MAX;
+    s_gridH = GRID_HEIGHT_MAX;
+    RuntimeGrid_Init(grid);
+    s_carPos         = carStart;
+    s_currentHeading = DIR_UP;
+    s_moveState      = SBF_MOVE_IDLE;
+
+    /* ── ② 获取场景 ── */
+    SBF_Recognition scene;
+    if (!SBF_RecognizeScene(&scene)) {
+        Log(0, "[Sokoban] 识别失败\r\n");
+        return;
+    }
+    Log(1, "[Sokoban] 场景: %d 箱, %d 目的地\r\n",
+        scene.boxCount, scene.targetCount);
+
+    /* ── ③ 构建面向序列 + 逐项走到相邻格面向物品 ── */
+    {
+        GridPos items[SBF_MAX_BOXES * 2];
+        uint8_t n = scene.boxCount + scene.targetCount;
+        for (uint8_t i = 0; i < scene.boxCount; i++)
+            items[i] = scene.boxes[i].pos;
+        for (uint8_t i = 0; i < scene.targetCount; i++)
+            items[scene.boxCount + i] = scene.targets[i].pos;
+
+        SBF_FacingStep seq[SBF_MAX_BOXES * 2];
+        uint8_t m = SBF_BuildFacingSequence(grid, GRID_WIDTH_MAX, GRID_HEIGHT_MAX,
+                                            carStart, items, n, seq);
+        Log(0, "[Sokoban] 开始逐项识别 (%d 项)...\r\n", m);
+
+        for (uint8_t i = 0; i < m; i++) {
+            GridPos target = seq[i].pos;
+            Log(1, "[Sokoban] 识别 %d/%d: 目标(%d,%d)\r\n",
+                i + 1, m, target.x, target.y);
+
+            GridPos adjacent;
+            if (!FindNearestAdjacentCell(target, &adjacent)) {
+                Log(1, "[Sokoban] 无法到达 (%d,%d) 相邻格, 跳过\r\n",
+                    target.x, target.y);
+                continue;
+            }
+            if (!WalkTo(adjacent)) continue;
+
+            Face_Target(target);  /* 内部调用 Heading_Rotate */
+
+            /* TODO: 用户视觉识别 → 读取物品标志 */
+            vTaskDelay(pdMS_TO_TICKS(500));
+        }
+    }
+    Log(0, "[Sokoban] 识别阶段完成\r\n");
+
+    /* ── ④ 返回起点 + 规划 ── */
+    WalkTo(carStart);
+
+    SokobanPlan plan;
+    if (!SBF_SolveLabeled(grid, GRID_WIDTH_MAX, GRID_HEIGHT_MAX,
+                          carStart, launchZone, &scene, &plan)) {
+        Log(0, "[Sokoban] 规划失败\r\n");
+        return;
+    }
+    Log(0, "[Sokoban] 规划完成: %d 步推动\r\n", plan.pushCount);
+
+    /* ── ⑤ 执行 ── */
+    s_plan       = plan;
+    s_planCached = 1;
+    RuntimeGrid_Init(grid);
+    s_carPos = carStart;
+
+    SBF_Error_t err = SBF_ExecutePushSequence(grid, GRID_WIDTH_MAX,
+                                              GRID_HEIGHT_MAX,
+                                              carStart, launchZone);
+    if (err == SBF_OK)
+        Log(0, "[Sokoban] SUCCESS: 标志配对送达完成!\r\n");
+    else
+        Log(0, "[Sokoban] FAILED: 错误码=%d\r\n", (int)err);
+    Log(0, "[Sokoban] ===== 演示结束 =====\r\n");
+}
+
+/* ================================================================
+ *  测试 Demo: 正方形路径 + 往返掉头
+ * ================================================================ */
+
+/**
+ * @brief 运动控制测试 Demo
+ *
+ * 在空地图（仅边界墙体）上执行:
+ *   【阶段 A】 单段模式: 四方向各 1 格，验证基本移动
+ *   【阶段 B】 队列模式: 连续正方形路径 (2格×4边)，验证零停顿
+ *   【阶段 C】 掉头测试: 前进 → 180° 掉头 → 前进回起点
+ */
+void SBF_Demo_Test(void)
+{
+    uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
+    SBF_GridInit(grid);
+
+    /* 仅边界设为墙体，内部全空 */
+    for (uint8_t x = 0; x < GRID_WIDTH_MAX; x++) {
+        GridPos top = {x, 0}, bot = {x, GRID_HEIGHT_MAX - 1};
+        SBF_SetObstacle(grid, top);
+        SBF_SetObstacle(grid, bot);
+    }
+    for (uint8_t y = 0; y < GRID_HEIGHT_MAX; y++) {
+        GridPos left = {0, y}, right = {GRID_WIDTH_MAX - 1, y};
+        SBF_SetObstacle(grid, left);
+        SBF_SetObstacle(grid, right);
+    }
+
+    GridPos start = {6, 6};
+
+    Log(0, "[Test] ===== 运动控制测试开始 =====\r\n");
+    Log(0, "[Test] 起点: (%d,%d), 1格=%ld脉冲\r\n",
+        start.x, start.y, (long)g_config.gridCellPulses);
+
+    /* 初始化 */
+    s_gridW = GRID_WIDTH_MAX;
+    s_gridH = GRID_HEIGHT_MAX;
+    RuntimeGrid_Init(grid);
+    s_carPos         = start;
+    s_currentHeading = DIR_UP;
+    s_moveState      = SBF_MOVE_IDLE;
+    s_abortFlag      = 0;
+
+    /* ═══════════════════════════════════════════════
+     *  阶段 A: 单段模式 — 四方向各 1 格
+     * ═══════════════════════════════════════════════ */
+    Log(0, "[Test] --- 阶段 A: 单段四方向移动 ---\r\n");
+    Heading_Lock();
+
+    Log(0, "[Test] A1 前进 (UP) 1格...\r\n");
+    GridMove_Start(DIR_UP, 1); GridMove_Wait(); UpdateCarPos(DIR_UP, 1);
+    Log(0, "[Test]   → 位置 (%d,%d)\r\n", s_carPos.x, s_carPos.y);
+
+    Log(0, "[Test] A2 右移 (RIGHT) 1格...\r\n");
+    GridMove_Start(DIR_RIGHT, 1); GridMove_Wait(); UpdateCarPos(DIR_RIGHT, 1);
+    Log(0, "[Test]   → 位置 (%d,%d)\r\n", s_carPos.x, s_carPos.y);
+
+    Log(0, "[Test] A3 后退 (DOWN) 1格...\r\n");
+    GridMove_Start(DIR_DOWN, 1); GridMove_Wait(); UpdateCarPos(DIR_DOWN, 1);
+    Log(0, "[Test]   → 位置 (%d,%d)\r\n", s_carPos.x, s_carPos.y);
+
+    Log(0, "[Test] A4 左移 (LEFT) 1格...\r\n");
+    GridMove_Start(DIR_LEFT, 1); GridMove_Wait(); UpdateCarPos(DIR_LEFT, 1);
+    Log(0, "[Test]   → 位置 (%d,%d)\r\n", s_carPos.x, s_carPos.y);
+
+    if (s_carPos.x == start.x && s_carPos.y == start.y)
+        Log(0, "[Test] 阶段 A: 回到起点 ✓\r\n");
+    else
+        Log(0, "[Test] 阶段 A: 偏差! 预期(%d,%d) 实际(%d,%d)\r\n",
+            start.x, start.y, s_carPos.x, s_carPos.y);
+    Heading_Unlock();
+
+    /* ═══════════════════════════════════════════════
+     *  阶段 B: 队列模式 — 正方形 2格×4边 连续执行
+     * ═══════════════════════════════════════════════ */
+    Log(0, "[Test] --- 阶段 B: 队列模式正方形 2格×4边 ---\r\n");
+
+    SBF_MotionSegment square[4] = {
+        {DIR_UP,    2, SBF_SEG_WALK},
+        {DIR_RIGHT, 2, SBF_SEG_WALK},
+        {DIR_DOWN,  2, SBF_SEG_WALK},
+        {DIR_LEFT,  2, SBF_SEG_WALK},
+    };
+
+    s_carPos         = start;
+    s_currentHeading = DIR_UP;
+
+    Heading_Lock();
+    MotionQueue_Build(square, 4, DIR_UP);
+    MotionQueue_Begin();
+    GridMove_Wait();   /* Motor_Task 自动推进 4 段 */
+    Heading_Unlock();
+
+    Log(0, "[Test] 阶段 B: 位置 (%d,%d) %s\r\n",
+        s_carPos.x, s_carPos.y,
+        (s_carPos.x == start.x && s_carPos.y == start.y) ? "✓" : "");
+
+    /* ═══════════════════════════════════════════════
+     *  阶段 C: 掉头测试 — 前进 → 180° → 前进
+     * ═══════════════════════════════════════════════ */
+    Log(0, "[Test] --- 阶段 C: 掉头往返测试 ---\r\n");
+
+    s_carPos         = start;
+    s_currentHeading = DIR_UP;
+    Heading_Lock();
+
+    Log(0, "[Test] C1 前进 1格...\r\n");
+    GridMove_Start(DIR_UP, 1); GridMove_Wait(); UpdateCarPos(DIR_UP, 1);
+    s_currentHeading = DIR_UP;
+    Log(0, "[Test]   → 位置 (%d,%d)\r\n", s_carPos.x, s_carPos.y);
+
+    Log(0, "[Test] C2 掉头 180°...\r\n");
+    Turn_180();
+    Log(0, "[Test]   → 车头 %s\r\n", SBF_HeadingName(s_currentHeading));
+
+    Log(0, "[Test] C3 前进 1格 (当前车头方向=DOWN)...\r\n");
+    GridMove_Start(DIR_DOWN, 1); GridMove_Wait(); UpdateCarPos(DIR_DOWN, 1);
+    Log(0, "[Test]   → 位置 (%d,%d)\r\n", s_carPos.x, s_carPos.y);
+
+    Heading_Unlock();
+
+    if (s_carPos.x == start.x && s_carPos.y == start.y)
+        Log(0, "[Test] 阶段 C: 回到起点 ✓\r\n");
+    else
+        Log(0, "[Test] 阶段 C: 偏差! 预期(%d,%d) 实际(%d,%d)\r\n",
+            start.x, start.y, s_carPos.x, s_carPos.y);
+
+    Log(0, "[Test] ===== 运动控制测试完成 =====\r\n");
+}
+
+/* ================================================================
+ *  复杂推箱子 Demo: 1 箱 → 1 目的地（含迷宫墙体）
+ * ================================================================ */
+
+/**
+ * @brief 复杂推箱子示例: 绕墙推箱
+ *
+ * 地图布局:
+ *
+ *   列 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15
+ *   行 ┌──────────────────────────────────────┐
+ *    2 │ .  .  .  .  .  .  .  .  .  .  .  . │
+ *    3 │ .  .  C  .  .  .  .  .  .  .  .  . │  C=小车(2,3)
+ *    4 │ .  .  .  .  #  #  .  .  .  .  .  . │  #=墙体 2×2
+ *    5 │ .  .  .  .  #  #  .  B  .  #  .  . │  B=箱(7,5) #=(10,5)
+ *    6 │ .  .  .  .  .  .  .  .  .  #  T  . │  T=目的地(11,6) #=(10,6)
+ *    7 │ .  .  .  .  .  .  .  .  .  .  .  . │
+ *    8 │ .  .  .  .  .  .  .  .  .  .  .  . │
+ *      └──────────────────────────────────────┘
+ *
+ * 挑战:
+ *   ① 2×2 墙体在 (4,4)~(5,5) — 小车必须从上方或下方绕行
+ *   ② 竖墙 (10,5)(10,6) — 挡住箱子直接右推到目的地的路线
+ *   ③ 箱子需要绕开竖墙: 推下 → 推右 → 推上 才能送达
+ *
+ * 预期路径（SBF_SolveAll 自动计算）:
+ *   小车从 (2,3) → 绕过 2×2 墙 → 走到箱子左侧 → 逐次推箱绕开竖墙 → 送达
+ *
+ * 验证点:
+ *   - BFS 绕墙寻路
+ *   - 多方向推动（上/下/左/右 混合）
+ *   - 连续执行队列零停顿
+ *   - 送达后返回发车区
+ */
+void SBF_Demo_SimplePush(void)
+{
+    uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
+    SBF_GridInit(grid);
+
+    /* ── 边界墙体 ── */
+    for (uint8_t x = 0; x < GRID_WIDTH_MAX; x++) {
+        SBF_SetObstacle(grid, (GridPos){x, 0});
+        SBF_SetObstacle(grid, (GridPos){x, GRID_HEIGHT_MAX - 1});
+    }
+    for (uint8_t y = 0; y < GRID_HEIGHT_MAX; y++) {
+        SBF_SetObstacle(grid, (GridPos){0, y});
+        SBF_SetObstacle(grid, (GridPos){GRID_WIDTH_MAX - 1, y});
+    }
+
+    /* ── 迷宫墙体 ── */
+    /* 2×2 方块: 挡住直行路线 */
+    SBF_SetObstacle(grid, (GridPos){4, 4});
+    SBF_SetObstacle(grid, (GridPos){5, 4});
+    SBF_SetObstacle(grid, (GridPos){4, 5});
+    SBF_SetObstacle(grid, (GridPos){5, 5});
+
+    /* 竖墙: 挡住箱子直接右推到目的地 */
+    SBF_SetObstacle(grid, (GridPos){10, 5});
+    SBF_SetObstacle(grid, (GridPos){10, 6});
+
+    /* ── 1 箱子 + 1 目的地 ── */
+    GridPos boxPos    = {7, 5};
+    GridPos targetPos = {11, 6};
+    SBF_SetBox(grid, boxPos);
+    SBF_SetTarget(grid, targetPos);
+
+    /* ── 小车起点 + 发车区 ── */
+    GridPos carStart   = {2, 3};
+    GridPos launchZone = {2, 3};
+
+    Log(0, "[Push] ===== 复杂推箱子: 绕墙推箱 =====\r\n");
+    Log(0, "[Push] 网格: 16×12, 1格=%ld脉冲\r\n", (long)g_config.gridCellPulses);
+    Log(0, "[Push] 墙体: 2×2方块(4,4)~(5,5) + 竖墙(10,5)(10,6)\r\n");
+    Log(0, "[Push] 小车: (%d,%d)  箱子: (%d,%d)  目的地: (%d,%d)\r\n",
+        carStart.x, carStart.y, boxPos.x, boxPos.y,
+        targetPos.x, targetPos.y);
+    Log(0, "[Push] 挑战: 小车绕墙→推箱绕竖墙→送达\r\n");
+
+    SBF_Error_t err = SBF_ExecutePushSequence(grid, GRID_WIDTH_MAX,
+                                              GRID_HEIGHT_MAX,
+                                              carStart, launchZone);
+    if (err == SBF_OK) {
+        Log(0, "[Push] SUCCESS: 箱子已送达 (%d,%d)!\r\n",
+            targetPos.x, targetPos.y);
+    } else {
+        Log(0, "[Push] FAILED: 错误码=%d\r\n", (int)err);
+    }
+    Log(0, "[Push] ===== 演示结束 =====\r\n");
+}

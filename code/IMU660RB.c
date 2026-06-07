@@ -501,6 +501,15 @@ void Heading_Unlock(void)
 }
 
 /**
+ * @brief  查询当前航向是否处于锁定状态
+ * @return uint8  1 = 已锁定 (航向修正使能); 0 = 未锁定
+ */
+uint8 Heading_Is_Locked(void)
+{
+    return g_heading_locked;
+}
+
+/**
  * @brief  启动原地旋转, 旋转指定角度后停止 (非阻塞)
  *
  * 以当前航向为基准, 设定旋转目标航向 = 当前航向 + angle_deg, 并进入
