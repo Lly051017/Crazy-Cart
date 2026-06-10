@@ -28,8 +28,19 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdarg.h>
 #include "App_FreeRTOS.h"
 #include "task.h"
+
+/**
+ * @def     WIFI_DEBUG_ENABLE
+ * @brief   调试打印总开关 (控制 wifi_printf)
+ * @note    1: 开启调试打印, wifi_printf 正常通过 WiFi (TCP) 输出
+ *          0: 关闭调试打印, wifi_printf 编译为空操作 (不发送数据, 不占用运行时间)
+ *          仅影响 wifi_printf 调试输出; wifi_send_string / wifi_send_floats
+ *          等数据发送函数不受此开关控制。
+ */
+#define WIFI_DEBUG_ENABLE       1
 
 // 须在 libraries\zf_device\zf_device_wifi_uart.h 修改 IP 地址和端口号为上位机的 IP 地址和监听端口号
 /*------------------------------------------------------------------------------------------------------------------
@@ -414,4 +425,72 @@ uint8 wifi_send_floats(const float *data, uint8 count)
 
     /* 调用字符串发送函数 (内部通过 TCP 透传发出) */
     return wifi_send_string(buf);
+}
+
+/**
+ * @brief   WiFi 版格式化调试打印 (printf 的无线替代品)
+ *
+ * @details 用法和标准 printf 完全一致, 只是输出目标从 Debug 串口改为 WiFi (TCP 透传)。
+ *          内部用 vsnprintf 格式化后调用 wifi_send_string 经 TCP 发到上位机。
+ *
+ * @param   fmt     [in] 格式化字符串 (同 printf), 不可为 NULL
+ * @param   ...          可变参数
+ *
+ * @return  uint8   0: 发送成功; 1: 失败 (参数无效 / 未建立 TCP 连接)
+ *
+ * @warning 只有在 WiFi+TCP 连接建立之后调用才有效。
+ *          连接建立之前的调试信息请仍用 printf 走串口 (例如 wifi_module_init 内部的进度打印)。
+ *
+ * @note    单次输出最长 WIFI_RX_BUF_SIZE-1 (默认 255) 字节, 超出会被截断。
+ *
+ * @code
+ *          wifi_printf("enc=%d speed=%.2f\r\n", enc_val, speed);
+ *          wifi_printf("%5d,%5d,%5d\r\n", acc_x, acc_y, acc_z);
+ * @endcode
+ */
+uint8 wifi_printf(const char *fmt, ...)
+{
+#if WIFI_DEBUG_ENABLE
+    char    buf[WIFI_RX_BUF_SIZE];
+    va_list args;
+    int     len;
+
+    if(fmt == NULL)
+    {
+        return 1;
+    }
+
+    va_start(args, fmt);
+    len = vsnprintf(buf, sizeof(buf), fmt, args);
+    va_end(args);
+
+    if(len <= 0)
+    {
+        return 1;
+    }
+
+    return wifi_send_string(buf);
+#else
+    /* WIFI_DEBUG_ENABLE == 0: 调试打印关闭, 直接返回, 不产生任何输出 */
+    (void)fmt;
+    return 0;
+#endif
+}
+
+/**
+ * @brief   WiFi 日志回调 (适配 SBF_SetLogCallback 的 void(*)(const char*) 签名)
+ *
+ * @details 注册到 SBF 日志系统后, SBF_Car_Interface 里所有 Log() 输出
+ *          会自动通过 WiFi 发出, 而不再走串口 printf。
+ *
+ * @param   msg     [in] 已格式化好的日志字符串
+ *
+ * @code
+ *          // 在 WiFi 连接建立后注册:
+ *          SBF_SetLogCallback(wifi_log_callback);
+ * @endcode
+ */
+void wifi_log_callback(const char *msg)
+{
+    wifi_send_string(msg);
 }

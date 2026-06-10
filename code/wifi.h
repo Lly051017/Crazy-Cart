@@ -61,6 +61,7 @@
  * @note    修改为你实际使用的路由器或手机热点名称
  *          长度不超过 32 个字符
  */
+// #define WIFI_SSID               "aether"
 #define WIFI_SSID               "lly"
 
 /**
@@ -69,6 +70,7 @@
  * @note    如果 WiFi 没有密码, 请将密码替换为 NULL
  *          长度不超过 64 个字符
  */
+// #define WIFI_PASSWORD           "LXsgdsb520"
 #define WIFI_PASSWORD           "p7krsest"
 
 /**
@@ -86,6 +88,7 @@
  *          例如上位机发送 "2.89,23.23,43.23,5756" 包含4个浮点数
  */
 #define WIFI_FLOAT_MAX_COUNT    10
+
 
 /*------------------------------------------------------------------------------------------------------------------
  *  数据结构定义
@@ -203,6 +206,35 @@ uint8 wifi_send_string(const char *str);
  * @endcode
  */
 uint8 wifi_send_floats(const float *data, uint8 count);
+
+/**
+ * @brief   WiFi 版格式化调试打印 (printf 的无线替代品)
+ *
+ * @param   fmt     [in] 格式化字符串 (用法同 printf)
+ * @param   ...          可变参数
+ *
+ * @return  uint8   0: 成功; 1: 失败 (参数无效 / 未连接)
+ *
+ * @note    受 WIFI_DEBUG_ENABLE 总开关控制: 该宏为 0 时本函数编译为空操作。
+ *
+ * @warning 仅在 WiFi+TCP 连接建立后有效; 连接前的调试请用 printf 走串口。
+ *
+ * @code
+ *          wifi_printf("enc=%d speed=%.2f\r\n", enc_val, speed);
+ * @endcode
+ */
+uint8 wifi_printf(const char *fmt, ...);
+
+/**
+ * @brief   WiFi 日志回调, 注册给 SBF_SetLogCallback 后 SBF 日志自动走 WiFi
+ *
+ * @param   msg     [in] 已格式化的日志字符串
+ *
+ * @code
+ *          SBF_SetLogCallback(wifi_log_callback);   // WiFi 连接后调用
+ * @endcode
+ */
+void wifi_log_callback(const char *msg);
 
 #endif /* __WIFI_H__ */
 

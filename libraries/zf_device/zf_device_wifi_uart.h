@@ -1,48 +1,48 @@
 /*********************************************************************************************************************
-* RT1064DVL6A Opensourec Library ¼´£¨RT1064DVL6A ¿ªÔ´¿â£©ÊÇÒ»¸ö»ùÓÚ¹Ù·½ SDK ½Ó¿ÚµÄµÚÈý·½¿ªÔ´¿â
-* Copyright (c) 2022 SEEKFREE Öð·É¿Æ¼¼
+* RT1064DVL6A Opensourec Library ï¿½ï¿½ï¿½ï¿½RT1064DVL6A ï¿½ï¿½Ô´ï¿½â£©ï¿½ï¿½Ò»ï¿½ï¿½ï¿½ï¿½ï¿½Ú¹Ù·ï¿½ SDK ï¿½Ó¿ÚµÄµï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ô´ï¿½ï¿½
+* Copyright (c) 2022 SEEKFREE ï¿½ï¿½É¿Æ¼ï¿½
 * 
-* ±¾ÎÄ¼þÊÇ RT1064DVL6A ¿ªÔ´¿âµÄÒ»²¿·Ö
+* ï¿½ï¿½ï¿½Ä¼ï¿½ï¿½ï¿½ RT1064DVL6A ï¿½ï¿½Ô´ï¿½ï¿½ï¿½Ò»ï¿½ï¿½ï¿½ï¿½
 * 
-* RT1064DVL6A ¿ªÔ´¿â ÊÇÃâ·ÑÈí¼þ
-* Äú¿ÉÒÔ¸ù¾Ý×ÔÓÉÈí¼þ»ù½ð»á·¢²¼µÄ GPL£¨GNU General Public License£¬¼´ GNUÍ¨ÓÃ¹«¹²Ðí¿ÉÖ¤£©µÄÌõ¿î
-* ¼´ GPL µÄµÚ3°æ£¨¼´ GPL3.0£©»ò£¨ÄúÑ¡ÔñµÄ£©ÈÎºÎºóÀ´µÄ°æ±¾£¬ÖØÐÂ·¢²¼ºÍ/»òÐÞ¸ÄËü
+* RT1064DVL6A ï¿½ï¿½Ô´ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
+* ï¿½ï¿½ï¿½ï¿½ï¿½Ô¸ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½á·¢ï¿½ï¿½ï¿½ï¿½ GPLï¿½ï¿½GNU General Public Licenseï¿½ï¿½ï¿½ï¿½ GNUÍ¨ï¿½Ã¹ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ö¤ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
+* ï¿½ï¿½ GPL ï¿½Äµï¿½3ï¿½æ£¨ï¿½ï¿½ GPL3.0ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ñ¡ï¿½ï¿½Ä£ï¿½ï¿½ÎºÎºï¿½ï¿½ï¿½ï¿½Ä°æ±¾ï¿½ï¿½ï¿½ï¿½ï¿½Â·ï¿½ï¿½ï¿½ï¿½ï¿½/ï¿½ï¿½ï¿½Þ¸ï¿½ï¿½ï¿½
 * 
-* ±¾¿ªÔ´¿âµÄ·¢²¼ÊÇÏ£ÍûËüÄÜ·¢»Ó×÷ÓÃ£¬µ«²¢Î´¶ÔÆä×÷ÈÎºÎµÄ±£Ö¤
-* ÉõÖÁÃ»ÓÐÒþº¬µÄÊÊÏúÐÔ»òÊÊºÏÌØ¶¨ÓÃÍ¾µÄ±£Ö¤
-* ¸ü¶àÏ¸½ÚÇë²Î¼û GPL
+* ï¿½ï¿½ï¿½ï¿½Ô´ï¿½ï¿½Ä·ï¿½ï¿½ï¿½ï¿½ï¿½Ï£ï¿½ï¿½ï¿½ï¿½ï¿½Ü·ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ã£ï¿½ï¿½ï¿½ï¿½ï¿½Î´ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ÎºÎµÄ±ï¿½Ö¤
+* ï¿½ï¿½ï¿½ï¿½Ã»ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ô»ï¿½ï¿½Êºï¿½ï¿½Ø¶ï¿½ï¿½ï¿½Í¾ï¿½Ä±ï¿½Ö¤
+* ï¿½ï¿½ï¿½ï¿½Ï¸ï¿½ï¿½ï¿½ï¿½Î¼ï¿½ GPL
 * 
-* ÄúÓ¦¸ÃÔÚÊÕµ½±¾¿ªÔ´¿âµÄÍ¬Ê±ÊÕµ½Ò»·Ý GPL µÄ¸±±¾
-* Èç¹ûÃ»ÓÐ£¬Çë²ÎÔÄ<https://www.gnu.org/licenses/>
+* ï¿½ï¿½Ó¦ï¿½ï¿½ï¿½ï¿½ï¿½Õµï¿½ï¿½ï¿½ï¿½ï¿½Ô´ï¿½ï¿½ï¿½Í¬Ê±ï¿½Õµï¿½Ò»ï¿½ï¿½ GPL ï¿½Ä¸ï¿½ï¿½ï¿½
+* ï¿½ï¿½ï¿½Ã»ï¿½Ð£ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½<https://www.gnu.org/licenses/>
 * 
-* ¶îÍâ×¢Ã÷£º
-* ±¾¿ªÔ´¿âÊ¹ÓÃ GPL3.0 ¿ªÔ´Ðí¿ÉÖ¤Ð­Òé ÒÔÉÏÐí¿ÉÉêÃ÷ÎªÒëÎÄ°æ±¾
-* Ðí¿ÉÉêÃ÷Ó¢ÎÄ°æÔÚ libraries/doc ÎÄ¼þ¼ÐÏÂµÄ GPL3_permission_statement.txt ÎÄ¼þÖÐ
-* Ðí¿ÉÖ¤¸±±¾ÔÚ libraries ÎÄ¼þ¼ÐÏÂ ¼´¸ÃÎÄ¼þ¼ÐÏÂµÄ LICENSE ÎÄ¼þ
-* »¶Ó­¸÷Î»Ê¹ÓÃ²¢´«²¥±¾³ÌÐò µ«ÐÞ¸ÄÄÚÈÝÊ±±ØÐë±£ÁôÖð·É¿Æ¼¼µÄ°æÈ¨ÉùÃ÷£¨¼´±¾ÉùÃ÷£©
+* ï¿½ï¿½ï¿½ï¿½×¢ï¿½ï¿½ï¿½ï¿½
+* ï¿½ï¿½ï¿½ï¿½Ô´ï¿½ï¿½Ê¹ï¿½ï¿½ GPL3.0 ï¿½ï¿½Ô´ï¿½ï¿½ï¿½ï¿½Ö¤Ð­ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Îªï¿½ï¿½ï¿½Ä°æ±¾
+* ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ó¢ï¿½Ä°ï¿½ï¿½ï¿½ libraries/doc ï¿½Ä¼ï¿½ï¿½ï¿½ï¿½Âµï¿½ GPL3_permission_statement.txt ï¿½Ä¼ï¿½ï¿½ï¿½
+* ï¿½ï¿½ï¿½ï¿½Ö¤ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ libraries ï¿½Ä¼ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½Ä¼ï¿½ï¿½ï¿½ï¿½Âµï¿½ LICENSE ï¿½Ä¼ï¿½
+* ï¿½ï¿½Ó­ï¿½ï¿½Î»Ê¹ï¿½Ã²ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½Þ¸ï¿½ï¿½ï¿½ï¿½ï¿½Ê±ï¿½ï¿½ï¿½ë±£ï¿½ï¿½ï¿½ï¿½É¿Æ¼ï¿½ï¿½Ä°ï¿½È¨ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
 * 
-* ÎÄ¼þÃû³Æ          zf_device_wifi_uart
-* ¹«Ë¾Ãû³Æ          ³É¶¼Öð·É¿Æ¼¼ÓÐÏÞ¹«Ë¾
-* °æ±¾ÐÅÏ¢          ²é¿´ libraries/doc ÎÄ¼þ¼ÐÄÚ version ÎÄ¼þ °æ±¾ËµÃ÷
-* ¿ª·¢»·¾³          IAR 8.32.4 or MDK 5.33
-* ÊÊÓÃÆ½Ì¨          RT1064DVL6A
-* µêÆÌÁ´½Ó          https://seekfree.taobao.com/
+* ï¿½Ä¼ï¿½ï¿½ï¿½ï¿½ï¿½          zf_device_wifi_uart
+* ï¿½ï¿½Ë¾ï¿½ï¿½ï¿½ï¿½          ï¿½É¶ï¿½ï¿½ï¿½É¿Æ¼ï¿½ï¿½ï¿½ï¿½Þ¹ï¿½Ë¾
+* ï¿½æ±¾ï¿½ï¿½Ï¢          ï¿½é¿´ libraries/doc ï¿½Ä¼ï¿½ï¿½ï¿½ï¿½ï¿½ version ï¿½Ä¼ï¿½ ï¿½æ±¾Ëµï¿½ï¿½
+* ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½          IAR 8.32.4 or MDK 5.33
+* ï¿½ï¿½ï¿½ï¿½Æ½Ì¨          RT1064DVL6A
+* ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½          https://seekfree.taobao.com/
 * 
-* ÐÞ¸Ä¼ÇÂ¼
-* ÈÕÆÚ              ×÷Õß                ±¸×¢
+* ï¿½Þ¸Ä¼ï¿½Â¼
+* ï¿½ï¿½ï¿½ï¿½              ï¿½ï¿½ï¿½ï¿½                ï¿½ï¿½×¢
 * 2022-09-21        SeekFree            first version
 ********************************************************************************************************************/
 /*********************************************************************************************************************
-* ½ÓÏß¶¨Òå£º
+* ï¿½ï¿½ï¿½ß¶ï¿½ï¿½å£º
 *                   ------------------------------------
-*                   Ä£¿é¹Ü½Å            µ¥Æ¬»ú¹Ü½Å
-*                   RX                  ²é¿´ zf_device_wifi_uart.h ÖÐ WIFI_UART_RX_PIN ºê¶¨Òå
-*                   TX                  ²é¿´ zf_device_wifi_uart.h ÖÐ WIFI_UART_TX_PIN ºê¶¨Òå
-*                   RTS                 ²é¿´ zf_device_wifi_uart.h ÖÐ WIFI_UART_RTS_PIN ºê¶¨Òå
-*                   RST                 ²é¿´ zf_device_wifi_uart.h ÖÐ WIFI_UART_RST_PIN ºê¶¨Òå
-*                   VCC                 5V µçÔ´
-*                   GND                 µçÔ´µØ
-*                   ÆäÓàÒý½ÅÐü¿Õ
+*                   Ä£ï¿½ï¿½Ü½ï¿½            ï¿½ï¿½Æ¬ï¿½ï¿½ï¿½Ü½ï¿½
+*                   RX                  ï¿½é¿´ zf_device_wifi_uart.h ï¿½ï¿½ WIFI_UART_RX_PIN ï¿½ê¶¨ï¿½ï¿½
+*                   TX                  ï¿½é¿´ zf_device_wifi_uart.h ï¿½ï¿½ WIFI_UART_TX_PIN ï¿½ê¶¨ï¿½ï¿½
+*                   RTS                 ï¿½é¿´ zf_device_wifi_uart.h ï¿½ï¿½ WIFI_UART_RTS_PIN ï¿½ê¶¨ï¿½ï¿½
+*                   RST                 ï¿½é¿´ zf_device_wifi_uart.h ï¿½ï¿½ WIFI_UART_RST_PIN ï¿½ê¶¨ï¿½ï¿½
+*                   VCC                 5V ï¿½ï¿½Ô´
+*                   GND                 ï¿½ï¿½Ô´ï¿½ï¿½
+*                   ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
 *                   ------------------------------------
 *********************************************************************************************************************/
 #ifndef _zf_device_wifi_uart_h_
@@ -50,99 +50,99 @@
 
 #include "zf_common_typedef.h"
 
-#define WIFI_UART_INDEX         (UART_8)                                        // WIFI Ä£¿é ËùÊ¹ÓÃµ½µÄ´®¿Ú
-#define WIFI_UART_RX_PIN        (UART8_TX_D16)                                  // Á¬½Ó WIFI Ä£¿é RX
-#define WIFI_UART_TX_PIN        (UART8_RX_D17)                                  // Á¬½Ó WIFI Ä£¿é TX
-#define WIFI_UART_BAUD          (115200)                                        // Ä£¿é¹¤×÷²¨ÌØÂÊ
+#define WIFI_UART_INDEX         (UART_8)                                        // WIFI Ä£ï¿½ï¿½ ï¿½ï¿½Ê¹ï¿½Ãµï¿½ï¿½Ä´ï¿½ï¿½ï¿½
+#define WIFI_UART_RX_PIN        (UART8_TX_D16)                                  // ï¿½ï¿½ï¿½ï¿½ WIFI Ä£ï¿½ï¿½ RX
+#define WIFI_UART_TX_PIN        (UART8_RX_D17)                                  // ï¿½ï¿½ï¿½ï¿½ WIFI Ä£ï¿½ï¿½ TX
+#define WIFI_UART_BAUD          (115200)                                        // Ä£ï¿½é¹¤ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
   
-#define WIFI_UART_RTS_PIN       (D26)                                           // ¶¨ÒåÁ÷¿ØÎ»Òý½Å  Ö¸Ê¾µ±Ç°Ä£¿éÊÇ·ñ¿ÉÒÔ½ÓÊÜÊý¾Ý  0-¿ÉÒÔ¼ÌÐø½ÓÊÕ  1-²»¿ÉÒÔ¼ÌÐø½ÓÊÕ
-#define WIFI_UART_HARDWARE_RST  (1)                                             // ¶¨ÒåÊÇ·ñÊ¹ÓÃÓ²¼þ¸´Î»Òý½Å 0-Ê¹ÓÃÈí¼þ¸´Î» 1-Ê¹ÓÃÓ²¼þ RST
-#if WIFI_UART_HARDWARE_RST                                                      // ½¨ÒéÊ¹ÓÃÓ²¼þ¸´Î»Òý½Å ·ñÔòÈÝÒ×³öÏÖµ¥Æ¬»ú¸´Î»ºóÎÞ·¨Õý³£³õÊ¼»¯Ä£¿é
-#define WIFI_UART_RST_PIN       (D27)                                           // ¶¨ÒåÓ²¼þ¸´Î»Òý½Å
+#define WIFI_UART_RTS_PIN       (D26)                                           // ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Î»ï¿½ï¿½ï¿½ï¿½  Ö¸Ê¾ï¿½ï¿½Ç°Ä£ï¿½ï¿½ï¿½Ç·ï¿½ï¿½ï¿½Ô½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½  0-ï¿½ï¿½ï¿½Ô¼ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½  1-ï¿½ï¿½ï¿½ï¿½ï¿½Ô¼ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
+#define WIFI_UART_HARDWARE_RST  (1)                                             // ï¿½ï¿½ï¿½ï¿½ï¿½Ç·ï¿½Ê¹ï¿½ï¿½Ó²ï¿½ï¿½ï¿½ï¿½Î»ï¿½ï¿½ï¿½ï¿½ 0-Ê¹ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Î» 1-Ê¹ï¿½ï¿½Ó²ï¿½ï¿½ RST
+#if WIFI_UART_HARDWARE_RST                                                      // ï¿½ï¿½ï¿½ï¿½Ê¹ï¿½ï¿½Ó²ï¿½ï¿½ï¿½ï¿½Î»ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½×³ï¿½ï¿½Öµï¿½Æ¬ï¿½ï¿½ï¿½ï¿½Î»ï¿½ï¿½ï¿½Þ·ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ê¼ï¿½ï¿½Ä£ï¿½ï¿½
+#define WIFI_UART_RST_PIN       (D27)                                           // ï¿½ï¿½ï¿½ï¿½Ó²ï¿½ï¿½ï¿½ï¿½Î»ï¿½ï¿½ï¿½ï¿½
 #endif
 
-#define WIFI_UART_BUFFER_SIZE   (256)                                           // ¶¨Òå½ÓÊÕ»º´æÇø´óÐ¡
+#define WIFI_UART_BUFFER_SIZE   (256)                                           // ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Õ»ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ð¡
 
-#define WIFI_UART_AUTO_CONNECT  (0)                                             // ¶¨ÒåÊÇ·ñ³õÊ¼»¯Ê±½¨Á¢TCP»òÕßUDPÁ¬½Ó    0-²»Á¬½Ó  1-×Ô¶¯Á¬½ÓTCP·þÎñÆ÷  2-×Ô¶¯Á¬½ÓUDP·þÎñÆ÷  3£º×Ô¶¯½¨Á¢TCP·þÎñÆ÷
+#define WIFI_UART_AUTO_CONNECT  (0)                                             // ï¿½ï¿½ï¿½ï¿½ï¿½Ç·ï¿½ï¿½Ê¼ï¿½ï¿½Ê±ï¿½ï¿½ï¿½ï¿½TCPï¿½ï¿½ï¿½ï¿½UDPï¿½ï¿½ï¿½ï¿½    0-ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½  1-ï¿½Ô¶ï¿½ï¿½ï¿½ï¿½ï¿½TCPï¿½ï¿½ï¿½ï¿½ï¿½ï¿½  2-ï¿½Ô¶ï¿½ï¿½ï¿½ï¿½ï¿½UDPï¿½ï¿½ï¿½ï¿½ï¿½ï¿½  3ï¿½ï¿½ï¿½Ô¶ï¿½ï¿½ï¿½ï¿½ï¿½TCPï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
 
 #if     (WIFI_UART_AUTO_CONNECT > 3)
-#error "WIFI_UART_AUTO_CONNECT µÄÖµÖ»ÄÜÎª [0,1,2,3]"
+#error "WIFI_UART_AUTO_CONNECT ï¿½ï¿½ÖµÖ»ï¿½ï¿½Îª [0,1,2,3]"
 #else
-#define WIFI_UART_TARGET_IP     "192.168.2.16"                                  // Á¬½ÓÄ¿±êµÄ IP
-#define WIFI_UART_TARGET_PORT   "8086"                                          // Á¬½ÓÄ¿±êµÄ¶Ë¿Ú
-#define WIFI_UART_LOCAL_PORT    "5555"                                          // ±¾»ú¶Ë¿Ú
+#define WIFI_UART_TARGET_IP     "172.20.10.2"                                // ï¿½ï¿½ï¿½ï¿½Ä¿ï¿½ï¿½ï¿½ IP
+#define WIFI_UART_TARGET_PORT   "8086"                                          // ï¿½ï¿½ï¿½ï¿½Ä¿ï¿½ï¿½Ä¶Ë¿ï¿½
+#define WIFI_UART_LOCAL_PORT    "5555"                                          // ï¿½ï¿½ï¿½ï¿½ï¿½Ë¿ï¿½
 #endif
 
 typedef enum
 {
-    WIFI_UART_STATION,                                                          // Éè±¸Ä£Ê½
+    WIFI_UART_STATION,                                                          // ï¿½è±¸Ä£Ê½
     WIFI_UART_SOFTAP,                                                           // APÄ£Ê½
 }wifi_uart_mode_enum;
 
 typedef enum
 {
-    WIFI_UART_COMMAND,                                                          // Ê¹ÓÃÃüÁîµÄ·½Ê½·¢ËÍÊý¾Ý
-    WIFI_UART_SERIANET,                                                         // Ê¹ÓÃÍ¸´«µÄ·½Ê½·¢ËÍÊý¾Ý
+    WIFI_UART_COMMAND,                                                          // Ê¹ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ä·ï¿½Ê½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
+    WIFI_UART_SERIANET,                                                         // Ê¹ï¿½ï¿½Í¸ï¿½ï¿½ï¿½Ä·ï¿½Ê½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
 }wifi_uart_transfer_mode_enum;
 
 typedef enum
 {
-    WIFI_UART_TCP_CLIENT,                                                       // Ä£¿éÁ¬½ÓTCP·þÎñÆ÷
-    WIFI_UART_TCP_SERVER,                                                       // Ä£¿é×÷ÎªTCP·þÎñÆ÷
-    WIFI_UART_UDP_CLIENT,                                                       // Ä£¿éÆôÓÃUDPÁ¬½Ó
+    WIFI_UART_TCP_CLIENT,                                                       // Ä£ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½TCPï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
+    WIFI_UART_TCP_SERVER,                                                       // Ä£ï¿½ï¿½ï¿½ï¿½ÎªTCPï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
+    WIFI_UART_UDP_CLIENT,                                                       // Ä£ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½UDPï¿½ï¿½ï¿½ï¿½
 }wifi_uart_connect_mode_enum;
 
 typedef enum
 {
-    WIFI_UART_SERVER_OFF,                                                       // Ä£¿éÎ´Á¬½Ó·þÎñÆ÷
-    WIFI_UART_SERVER_ON,                                                        // Ä£¿éÒÑ¾­Á¬½Ó·þÎñÆ÷
+    WIFI_UART_SERVER_OFF,                                                       // Ä£ï¿½ï¿½Î´ï¿½ï¿½ï¿½Ó·ï¿½ï¿½ï¿½ï¿½ï¿½
+    WIFI_UART_SERVER_ON,                                                        // Ä£ï¿½ï¿½ï¿½Ñ¾ï¿½ï¿½ï¿½ï¿½Ó·ï¿½ï¿½ï¿½ï¿½ï¿½
 }wifi_uart_connect_state_enum;
 
 typedef enum
 {
-    WIFI_UART_LINK_0,                                                           // Ä£¿éµ±Ç°Á´½Ó 0
-    WIFI_UART_LINK_1,                                                           // Ä£¿éµ±Ç°Á´½Ó 1
-    WIFI_UART_LINK_2,                                                           // Ä£¿éµ±Ç°Á´½Ó 2
-    WIFI_UART_LINK_3,                                                           // Ä£¿éµ±Ç°Á´½Ó 3
-    WIFI_UART_LINK_4,                                                           // Ä£¿éµ±Ç°Á´½Ó 4
+    WIFI_UART_LINK_0,                                                           // Ä£ï¿½éµ±Ç°ï¿½ï¿½ï¿½ï¿½ 0
+    WIFI_UART_LINK_1,                                                           // Ä£ï¿½éµ±Ç°ï¿½ï¿½ï¿½ï¿½ 1
+    WIFI_UART_LINK_2,                                                           // Ä£ï¿½éµ±Ç°ï¿½ï¿½ï¿½ï¿½ 2
+    WIFI_UART_LINK_3,                                                           // Ä£ï¿½éµ±Ç°ï¿½ï¿½ï¿½ï¿½ 3
+    WIFI_UART_LINK_4,                                                           // Ä£ï¿½éµ±Ç°ï¿½ï¿½ï¿½ï¿½ 4
 }wifi_uart_link_id_enum;
 
 typedef struct
 {
-    uint8                           wifi_uart_version[12];                      // ¹Ì¼þ°æ±¾         ×Ö·û´®ÐÎÊ½
-    uint8                           wifi_uart_mac[20];                          // ±¾»ú MAC µØÖ·    ×Ö·û´®ÐÎÊ½
-    uint8                           wifi_uart_local_ip[17];                     // ±¾»ú IP µØÖ·     ×Ö·û´®ÐÎÊ½
-    uint8                           wifi_uart_local_port[10];                   // ±¾»ú¶Ë¿ÚºÅ       ×Ö·û´®ÐÎÊ½
-    uint8                           wifi_uart_remote_ip[5][17];                 // Ô¶¶Ë IP µØÖ·     ×Ö·û´®ÐÎÊ½
+    uint8                           wifi_uart_version[12];                      // ï¿½Ì¼ï¿½ï¿½æ±¾         ï¿½Ö·ï¿½ï¿½ï¿½ï¿½ï¿½Ê½
+    uint8                           wifi_uart_mac[20];                          // ï¿½ï¿½ï¿½ï¿½ MAC ï¿½ï¿½Ö·    ï¿½Ö·ï¿½ï¿½ï¿½ï¿½ï¿½Ê½
+    uint8                           wifi_uart_local_ip[17];                     // ï¿½ï¿½ï¿½ï¿½ IP ï¿½ï¿½Ö·     ï¿½Ö·ï¿½ï¿½ï¿½ï¿½ï¿½Ê½
+    uint8                           wifi_uart_local_port[10];                   // ï¿½ï¿½ï¿½ï¿½ï¿½Ë¿Úºï¿½       ï¿½Ö·ï¿½ï¿½ï¿½ï¿½ï¿½Ê½
+    uint8                           wifi_uart_remote_ip[5][17];                 // Ô¶ï¿½ï¿½ IP ï¿½ï¿½Ö·     ï¿½Ö·ï¿½ï¿½ï¿½ï¿½ï¿½Ê½
     wifi_uart_mode_enum             wifi_uart_mode;                             // WIFI Ä£Ê½
-    wifi_uart_transfer_mode_enum    wifi_uart_transfer_mode;                    // µ±Ç°´«ÊäÄ£Ê½
-    wifi_uart_connect_mode_enum     wifi_uart_connect_mode;                     // ÍøÂçÁ¬½ÓÄ£Ê½
-    wifi_uart_connect_state_enum    wifi_uart_connect_state;                    // ·þÎñÆ÷Á¬½ÓÇé¿ö
+    wifi_uart_transfer_mode_enum    wifi_uart_transfer_mode;                    // ï¿½ï¿½Ç°ï¿½ï¿½ï¿½ï¿½Ä£Ê½
+    wifi_uart_connect_mode_enum     wifi_uart_connect_mode;                     // ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ä£Ê½
+    wifi_uart_connect_state_enum    wifi_uart_connect_state;                    // ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
 }wifi_uart_information_struct;
 
 extern wifi_uart_information_struct wifi_uart_information;
 
 
 uint8   wifi_uart_get_gmt_time              (char* gmt_time);
-uint8   wifi_uart_disconnected_wifi         (void);                                                                         // ¶Ï¿ª WIFI Á¬½Ó
-uint8   wifi_uart_entry_serianet            (void);                                                                         // ´ò¿ªÍ¸´«Ä£Ê½
-uint8   wifi_uart_exit_serianet             (void);                                                                         // ¹Ø±ÕÍ¸´«Ä£Ê½
+uint8   wifi_uart_disconnected_wifi         (void);                                                                         // ï¿½Ï¿ï¿½ WIFI ï¿½ï¿½ï¿½ï¿½
+uint8   wifi_uart_entry_serianet            (void);                                                                         // ï¿½ï¿½Í¸ï¿½ï¿½Ä£Ê½
+uint8   wifi_uart_exit_serianet             (void);                                                                         // ï¿½Ø±ï¿½Í¸ï¿½ï¿½Ä£Ê½
 
-uint8   wifi_uart_connect_tcp_servers       (char *ip, char *port, wifi_uart_transfer_mode_enum mode);                      // ½¨Á¢ TCP Á¬½Ó
-uint8   wifi_uart_connect_udp_client        (char *ip, char *port, char *local_port, wifi_uart_transfer_mode_enum mode);    // ½¨Á¢ UDP ´«Êä
-uint8   wifi_uart_disconnect_link           (void);                                                                         // ¶Ï¿ªÁ¬½Ó TCP Server Ê¹ÓÃ±¾½Ó¿Ú½«»á¶Ï¿ªËùÓÐÁ¬½Ó
-uint8   wifi_uart_disconnect_link_with_id   (wifi_uart_link_id_enum link_id);                                               // TCP Server ¶Ï¿ªÖ¸¶¨Á¬½Ó TCP/UDP Client ½«²»»áÓÐ·´Ó¦
+uint8   wifi_uart_connect_tcp_servers       (char *ip, char *port, wifi_uart_transfer_mode_enum mode);                      // ï¿½ï¿½ï¿½ï¿½ TCP ï¿½ï¿½ï¿½ï¿½
+uint8   wifi_uart_connect_udp_client        (char *ip, char *port, char *local_port, wifi_uart_transfer_mode_enum mode);    // ï¿½ï¿½ï¿½ï¿½ UDP ï¿½ï¿½ï¿½ï¿½
+uint8   wifi_uart_disconnect_link           (void);                                                                         // ï¿½Ï¿ï¿½ï¿½ï¿½ï¿½ï¿½ TCP Server Ê¹ï¿½Ã±ï¿½ï¿½Ó¿Ú½ï¿½ï¿½ï¿½Ï¿ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
+uint8   wifi_uart_disconnect_link_with_id   (wifi_uart_link_id_enum link_id);                                               // TCP Server ï¿½Ï¿ï¿½Ö¸ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ TCP/UDP Client ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½Ð·ï¿½Ó¦
 
-uint8   wifi_uart_entry_tcp_servers         (char *port);                                                                   // ½¨Á¢ TCP ·þÎñÆ÷
-uint8   wifi_uart_exit_tcp_servers          (void);                                                                         // ¹Ø±Õ TCP ·þÎñÆ÷
-uint8   wifi_uart_tcp_servers_check_link    (void);                                                                         // TCP Server Ä£Ê½ÏÂ¼ì²éµ±Ç°Á´½ÓÊýÁ¿ ²¢»ñÈ¡ IP
+uint8   wifi_uart_entry_tcp_servers         (char *port);                                                                   // ï¿½ï¿½ï¿½ï¿½ TCP ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
+uint8   wifi_uart_exit_tcp_servers          (void);                                                                         // ï¿½Ø±ï¿½ TCP ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
+uint8   wifi_uart_tcp_servers_check_link    (void);                                                                         // TCP Server Ä£Ê½ï¿½Â¼ï¿½éµ±Ç°ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½ ï¿½ï¿½ï¿½ï¿½È¡ IP
 
-uint32  wifi_uart_send_buffer               (const uint8 *buff, uint32 len);                                                // WIFI Ä£¿éÊý¾Ý·¢ËÍº¯Êý
-uint32  wifi_uart_tcp_servers_send_buffer   (const uint8 *buff, uint32 len, wifi_uart_link_id_enum id);                     // WIFI Ä£¿é×÷Îª TCP Server Ö¸¶¨Ä¿±êÉè±¸·¢ËÍº¯Êý
-uint32  wifi_uart_read_buffer               (uint8 *buff, uint32 len);                                                      // WIFI Ä£¿éÊý¾Ý½ÓÊÕº¯Êý
+uint32  wifi_uart_send_buffer               (const uint8 *buff, uint32 len);                                                // WIFI Ä£ï¿½ï¿½ï¿½ï¿½ï¿½Ý·ï¿½ï¿½Íºï¿½ï¿½ï¿½
+uint32  wifi_uart_tcp_servers_send_buffer   (const uint8 *buff, uint32 len, wifi_uart_link_id_enum id);                     // WIFI Ä£ï¿½ï¿½ï¿½ï¿½Îª TCP Server Ö¸ï¿½ï¿½Ä¿ï¿½ï¿½ï¿½è±¸ï¿½ï¿½ï¿½Íºï¿½ï¿½ï¿½
+uint32  wifi_uart_read_buffer               (uint8 *buff, uint32 len);                                                      // WIFI Ä£ï¿½ï¿½ï¿½ï¿½ï¿½Ý½ï¿½ï¿½Õºï¿½ï¿½ï¿½
 
-void    wifi_uart_callback                  (void);                                                                         // WIFI Ä£¿é´®¿Ú»Øµ÷º¯Êý
-uint8   wifi_uart_init                      (char *wifi_ssid, char *pass_word, wifi_uart_mode_enum wifi_mode);              // WIFI Ä£¿é³õÊ¼»¯º¯Êý
+void    wifi_uart_callback                  (void);                                                                         // WIFI Ä£ï¿½é´®ï¿½Ú»Øµï¿½ï¿½ï¿½ï¿½ï¿½
+uint8   wifi_uart_init                      (char *wifi_ssid, char *pass_word, wifi_uart_mode_enum wifi_mode);              // WIFI Ä£ï¿½ï¿½ï¿½Ê¼ï¿½ï¿½ï¿½ï¿½ï¿½ï¿½
 
 
 #endif

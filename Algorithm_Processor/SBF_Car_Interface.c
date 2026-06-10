@@ -349,6 +349,51 @@ static void MotionQueue_Begin(void)
 SBF_MoveState_t SBF_GridMove_Get_State(void) { return s_moveState; }
 uint8_t SBF_GridMove_Is_Done(void) { return (s_moveState == SBF_MOVE_DONE) ? 1u : 0u; }
 
+/* ── 到位判据（含停稳兜底）──
+ *
+ * 小车只跑轨迹（无实体箱子负载）。严格判据"四轮 Fuzzy 死区 db_active 同时为真"
+ * 在空载到位时偶发失败: 车停在硬死区 (±FUZZY_DB_ENTER=40 脉冲) 外一点点,
+ * 电机因静摩擦 / PWM 死区再也动不了, 该轮 db_active 永不置位 → 段永不完成 → 卡死
+ * (这正是卡在"段 5"的现象)。
+ *
+ * 兜底判据: 四轮位置误差都进入更松的 SBF_SETTLE_TOL_PULSES 容差, 并连续保持
+ * SBF_SETTLE_CYCLES 周期 → 认为已停稳到位, 推进下一段路径。
+ * 运动队列用的是"四轮累计绝对目标", 本段残差会在下一段目标里自动纠正,
+ * 不会逐段累积漂移。判定纯逻辑比较, 不发 WiFi, 不影响 Motor_Task 时序。
+ */
+#define SBF_SETTLE_TOL_PULSES   200   /* 停稳容差: 3×硬死区(40), 约5%格(2349脉冲/格) */
+#define SBF_SETTLE_CYCLES       10    /* 需连续保持周期数(Motor_Task 10ms): 300ms */
+
+static uint16_t s_nearCount = 0;      /* 四轮均在松容差内的连续周期计数 */
+
+static uint8_t SegmentReached(void)
+{
+    /* ① 精确: 四轮 Fuzzy 死区同步锁定（最优判据，原逻辑） */
+    if (Fuzzy_PID_Is_Locked(CASCADE_CH_L1) &&
+        Fuzzy_PID_Is_Locked(CASCADE_CH_L2) &&
+        Fuzzy_PID_Is_Locked(CASCADE_CH_R1) &&
+        Fuzzy_PID_Is_Locked(CASCADE_CH_R2)) {
+        s_nearCount = 0;
+        return 1;
+    }
+
+    /* ② 兜底: 四轮误差都进松容差并保持 → 判定停稳到位 */
+    const uint8_t ch[4] = {CASCADE_CH_L1, CASCADE_CH_L2,
+                           CASCADE_CH_R1, CASCADE_CH_R2};
+    uint8_t allNear = 1;
+    for (uint8_t i = 0; i < 4; i++) {
+        int32_t e = (int32_t)Fuzzy_PID_Get_Error(ch[i]);
+        if (e < 0) e = -e;
+        if (e > SBF_SETTLE_TOL_PULSES) { allNear = 0; break; }
+    }
+    s_nearCount = allNear ? (uint16_t)(s_nearCount + 1) : 0;
+    if (s_nearCount >= SBF_SETTLE_CYCLES) {
+        s_nearCount = 0;
+        return 1;
+    }
+    return 0;
+}
+
 /**
  * @brief 周期更新 (Motor_Task 10ms)
  *
@@ -366,11 +411,8 @@ void SBF_GridMove_Update(void)
     Cascade_PID_Calculate(0xFF);
     Cascade_PID_Drive_All_Motor();
 
-    /* ② 四轮位置环是否全部锁住（到达目标）？ */
-    if (!(Fuzzy_PID_Is_Locked(CASCADE_CH_L1) &&
-          Fuzzy_PID_Is_Locked(CASCADE_CH_L2) &&
-          Fuzzy_PID_Is_Locked(CASCADE_CH_R1) &&
-          Fuzzy_PID_Is_Locked(CASCADE_CH_R2)))
+    /* ② 到位判据: 精确同步锁定 OR 停稳兜底（防严格锁定永不触发而卡死） */
+    if (!SegmentReached())
         return;  /* 还未到位，等待下次更新 */
 
     /* ③ 单段模式 → 直接完成 */
@@ -392,7 +434,9 @@ void SBF_GridMove_Update(void)
     if (next >= s_motionCount) {
         s_moveState   = SBF_MOVE_DONE;
         s_queueActive = 0;
-        Log(1, "[SBF] 运动队列全部 %d 段完成\r\n", s_motionCount);
+        /* 降为 level 2: 不让 Motor_Task(256字栈 / 10ms 闭环)直接发 WiFi。
+         * 队列完成提示改由 Sokoban_Task 在 SBF_GridMove_Wait 末尾输出。 */
+        Log(2, "[SBF] 运动队列全部 %d 段完成\r\n", s_motionCount);
         return;
     }
 
@@ -423,8 +467,32 @@ void SBF_GridMove_Update(void)
 
 void SBF_GridMove_Wait(void)
 {
+    /* 段进度打印放在本函数（运行于 Sokoban_Task, 4096 字栈, 优先级 3）,
+     * 而非 Motor_Task 的 SBF_GridMove_Update —— 避免在 10ms 控制闭环里
+     * 发 WiFi 拖慢控制 / 撑爆 Motor_Task 的 256 字小栈。
+     *
+     * 仅队列模式 (s_queueActive) 上报; lastReported 初值取当前段索引,
+     * 避开与 MotionQueue_Begin 已打印的"段 1"重复。
+     * s_motionIndex 由 Motor_Task 推进, 此处经 vTaskDelay 屏障每轮重读。 */
+    uint16_t lastReported = s_motionIndex;
     while (s_moveState == SBF_MOVE_RUNNING)
+    {
+        if (s_queueActive)
+        {
+            uint16_t idx = s_motionIndex;
+            if (idx != lastReported && idx < s_motionCount)
+            {
+                lastReported = idx;
+                const char *segType =
+                    (s_motionQueue[idx].type == SBF_SEG_PUSH)    ? "推"   :
+                    (s_motionQueue[idx].type == SBF_SEG_DELIVER) ? "送达" : "走";
+                Log(1, "[SBF] 执行段 %d/%d dir=%s [%s]\r\n",
+                    idx + 1, s_motionCount,
+                    SBF_HeadingName(s_motionQueue[idx].dir), segType);
+            }
+        }
         vTaskDelay(pdMS_TO_TICKS(10));
+    }
 }
 
 /**

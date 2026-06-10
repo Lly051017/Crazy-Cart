@@ -50,7 +50,10 @@ void Motor_Task(void *param);
 TaskHandle_t Speed_Task_Handle;
 void Speed_Task(void *param);
 
-#define Wifi_Task_PRIORITY 4
+/* WiFi 任务优先级设为最低(1, 仅高于空闲任务):
+ * wifi_module_init 内部用 system_delay_ms 忙等且阻塞重试,
+ * 放最低优先级可被电机/传感器/推箱子任务(2/3)随时抢占, 不拖慢控制循环。 */
+#define Wifi_Task_PRIORITY 1
 #define Wifi_Task_STACK_SIZE 256
 TaskHandle_t Wifi_Task_Handle;
 void Wifi_Task(void *param);
@@ -59,6 +62,13 @@ void Wifi_Task(void *param);
 #define Sokoban_Task_STACK_SIZE 4096
 TaskHandle_t Sokoban_Task_Handle;
 void Sokoban_Task(void *param);
+
+/* WiFi 连接就绪信号量 (二值信号量, 作为"放行闸门"):
+ *   - 创建时为空 → 需要等待 WiFi 的任务在此阻塞
+ *   - Wifi_Task 连接成功后 xSemaphoreGive() 放行
+ * 用途: 让执行程序(Sokoban_Task)在 WiFi+TCP 连接建立后再开始,
+ *       确保整个过程的调试日志都能通过 WiFi 发往上位机。 */
+SemaphoreHandle_t Wifi_Ready_Sem;
 
 extern Fuzzy_PD_Controller pd_L1, pd_L2, pd_R1, pd_R2;
 extern Speed_PID Speed_PID_L1, Speed_PID_L2, Speed_PID_R1, Speed_PID_R2; // 用于调式航向环使用
@@ -77,6 +87,9 @@ extern float uart4_parameter[64];
  */
 void APP_FreeRTOS_Start(void)
 {
+    /* 先创建 WiFi 就绪信号量(空), 必须早于任何任务运行, 避免 give/take 时句柄为空 */
+    Wifi_Ready_Sem = xSemaphoreCreateBinary();
+
     xTaskCreate(Start_Task, "Start_Task", START_TASK_STACK_SIZE, NULL, START_TASK_PRIORITY, &Start_Task_Handle);
     vTaskStartScheduler();
 }
@@ -203,24 +216,59 @@ void Speed_Task(void *param)
 {
     while (1)
     {
-        // printf("%5d,%5d,%5d\r\n", imu660rb_acc_x, imu660rb_acc_y, imu660rb_acc_z);
+        /* 调试打印改走 WiFi: 放开下行即可在上位机 TCP 终端看到数据 (替代串口 printf) */
+        // wifi_printf("%5d,%5d,%5d\r\n", imu660rb_acc_x, imu660rb_acc_y, imu660rb_acc_z);
         vTaskDelay(pdMS_TO_TICKS(100));
     }
 }
 
 /**
- * @brief  WiFi 通信任务 (100ms 周期, 预留)
+ * @brief  WiFi 通信测试任务 (100ms 周期)
  *
- * 当前未启用 WiFi 模块。
- * 启用时需取消注释 wifi_module_init() 并确保硬件连接正确。
+ * 流程 (对应参考工程 E6_04_wifi_uart_tcp_client_demo 的 main 测试逻辑):
+ *   ① wifi_module_init()      — 连接热点 + 建立 TCP Client 连接 (阻塞直到成功)
+ *   ② 发送一帧测试数据         — 对应参考工程的 wifi_uart_test_buffer
+ *   ③ 轮询接收并原样回显       — 收到上位机数据后解析并回传, 验证收发链路
+ *
+ * 注意:
+ *   - WiFi 名称/密码在 code/wifi.h 的 WIFI_SSID / WIFI_PASSWORD 中修改
+ *   - 上位机 IP/端口在 libraries/zf_device/zf_device_wifi_uart.h 的
+ *     WIFI_UART_TARGET_IP / WIFI_UART_TARGET_PORT 中修改 (当前 192.168.2.16:8086)
+ *   - 上位机必须先以 TCP Server 模式监听, 再给模块上电/复位
  */
 void Wifi_Task(void *param)
 {
-    //wifi_module_init();
+    /* ① WiFi 初始化: 连接热点 + 建立 TCP 连接 (内部阻塞重试直到成功)
+     *    注意: wifi_module_init 内部的进度打印仍走串口 printf,
+     *          因为此时 WiFi 还没连上, 无法走 WiFi。 */
+    wifi_module_init();
+
+    /* ② 连接建立后, 把 SBF 日志系统重定向到 WiFi:
+     *    之后 SBF_Car_Interface 里所有 Log() 都通过 WiFi 发出, 不再走串口。 */
+    SBF_SetLogCallback(wifi_log_callback);
+
+    /* ④ 连接成功后先发送一帧测试数据 */
+    wifi_printf("this is wifi uart test buffer\r\n");
+
+    /* ③ WiFi+TCP 连接已就绪, 放行等待中的执行程序 (Sokoban_Task) */
+    xSemaphoreGive(Wifi_Ready_Sem);
+
     while (1)
     {
-        //wifi_send_string("Hello!\n");
-        // printf("WiFi Task: Sent 'Hello!'\n");
+        /* ⑤ 轮询接收上位机下发的数据, 收到后自动解析为浮点数帧 */
+        if (wifi_receive() > 0 && wifi_rx_frame.valid)
+        {
+            /* 调试信息改用 wifi_printf 走 WiFi 输出 (替代串口 printf) */
+            wifi_printf("\r\n[WiFi] 收到 %d 个浮点数:", wifi_rx_frame.count);
+            for (uint8 i = 0; i < wifi_rx_frame.count; i++)
+            {
+                wifi_printf(" %.2f", wifi_rx_frame.data[i]);
+            }
+
+            /* 原样回显给上位机, 验证收发链路是否畅通 */
+            wifi_send_floats(wifi_rx_frame.data, wifi_rx_frame.count);
+        }
+
         vTaskDelay(pdMS_TO_TICKS(100));
     }
 }
@@ -233,8 +281,12 @@ void Wifi_Task(void *param)
  */
 void Sokoban_Task(void *param)
 {
+    /* 阻塞等待 WiFi+TCP 连接就绪: Wifi_Task 连接成功后才会 give 此信号量。
+     * 在连接建立前, 本任务不执行任何推箱子动作, 保证全过程日志可经 WiFi 上报。 */
+    xSemaphoreTake(Wifi_Ready_Sem, portMAX_DELAY);
+
     /* 等待系统稳定 (3s) */
-    vTaskDelay(pdMS_TO_TICKS(3000));
+    // vTaskDelay(pdMS_TO_TICKS(3000));
 
     /* ── 选择 Demo（四选一）── */
     SBF_Demo_SimplePush();    /* 简易推箱子: 1箱→1目的地（推荐首选测试） */
