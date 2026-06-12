@@ -50,6 +50,9 @@
 /** @brief 全局接收帧结构体, 调用 wifi_receive() 后结果自动存入此变量 */
 wifi_frame_t wifi_rx_frame;
 
+/** @brief 日志消息队列句柄, 由 wifi_log_queue_init() 创建; 未创建前为 NULL */
+QueueHandle_t wifi_log_queue = NULL;
+
 /*------------------------------------------------------------------------------------------------------------------
  *  私有变量
  *------------------------------------------------------------------------------------------------------------------*/
@@ -469,7 +472,10 @@ uint8 wifi_printf(const char *fmt, ...)
         return 1;
     }
 
-    return wifi_send_string(buf);
+    /* 不直接发送, 而是投递到日志队列, 由 Wifi_Task 统一发出,
+     * 避免 UART 透传发送的耗时阻塞调用任务。 */
+    wifi_log_enqueue(buf);
+    return 0;
 #else
     /* WIFI_DEBUG_ENABLE == 0: 调试打印关闭, 直接返回, 不产生任何输出 */
     (void)fmt;
@@ -492,5 +498,65 @@ uint8 wifi_printf(const char *fmt, ...)
  */
 void wifi_log_callback(const char *msg)
 {
-    wifi_send_string(msg);
+    /* 只投递到日志队列(非阻塞), 真正的 WiFi 发送由 Wifi_Task 完成,
+     * 这样 SBF Log() 即便在推箱子/电机任务中触发也不会阻塞它们。 */
+    wifi_log_enqueue(msg);
+}
+
+/*------------------------------------------------------------------------------------------------------------------
+ *  日志消息队列 (生产者: 各任务  消费者: Wifi_Task)
+ *------------------------------------------------------------------------------------------------------------------*/
+
+/**
+ * @brief   创建日志消息队列 (调度器启动前调用一次)
+ */
+void wifi_log_queue_init(void)
+{
+    if(wifi_log_queue == NULL)
+    {
+        wifi_log_queue = xQueueCreate(WIFI_LOG_QUEUE_LEN, WIFI_LOG_MSG_SIZE);
+    }
+}
+
+/**
+ * @brief   把一条日志投递到日志队列 (生产者 API, 非阻塞)
+ *
+ * @details 将 msg 安全拷贝(截断并补 '\0')到固定大小的队列项后入队。
+ *          - 队列未创建或 msg 为 NULL: 直接返回;
+ *          - 队列已满: 立即丢弃本条日志(超时 0, 不阻塞生产者任务)。
+ */
+void wifi_log_enqueue(const char *msg)
+{
+    char item[WIFI_LOG_MSG_SIZE];
+
+    if(wifi_log_queue == NULL || msg == NULL)
+    {
+        return;
+    }
+
+    /* 拷贝到定长队列项并保证 '\0' 结尾, 避免发送端 strlen 越界 */
+    strncpy(item, msg, WIFI_LOG_MSG_SIZE - 1);
+    item[WIFI_LOG_MSG_SIZE - 1] = '\0';
+
+    /* 超时 0: 队列满时直接丢弃, 绝不阻塞调用任务 */
+    (void)xQueueSend(wifi_log_queue, item, 0);
+}
+
+/**
+ * @brief   取出队列中全部待发日志并经 WiFi 发送 (消费者 API, 供 Wifi_Task 调用)
+ */
+void wifi_log_flush(void)
+{
+    char item[WIFI_LOG_MSG_SIZE];
+
+    if(wifi_log_queue == NULL)
+    {
+        return;
+    }
+
+    /* 循环取空队列: 阻塞式 UART 发送集中在此处(最低优先级任务) */
+    while(xQueueReceive(wifi_log_queue, item, 0) == pdPASS)
+    {
+        wifi_send_string(item);
+    }
 }

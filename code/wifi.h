@@ -50,6 +50,8 @@
 #define __WIFI_H__
 
 #include "zf_common_typedef.h"
+#include "FreeRTOS.h"
+#include "queue.h"
 
 /*------------------------------------------------------------------------------------------------------------------
  *  用户配置宏定义
@@ -89,6 +91,23 @@
  */
 #define WIFI_FLOAT_MAX_COUNT    10
 
+/**
+ * @def     WIFI_LOG_MSG_SIZE
+ * @brief   日志队列单条消息的最大字节数 (含结尾 '\0')
+ * @note    各任务的日志先格式化成字符串再投递到队列, 超出部分会被截断。
+ *          与 SBF Log() 内部缓冲区大小 (128) 保持一致, 常规日志足够。
+ */
+#define WIFI_LOG_MSG_SIZE       128
+
+/**
+ * @def     WIFI_LOG_QUEUE_LEN
+ * @brief   日志队列可缓存的消息条数
+ * @note    队列占用 RAM ≈ WIFI_LOG_MSG_SIZE * WIFI_LOG_QUEUE_LEN 字节,
+ *          从 FreeRTOS 堆 (configTOTAL_HEAP_SIZE) 中分配。
+ *          深度越大越能吸收突发日志, 队列满时新日志被丢弃 (不阻塞生产者任务)。
+ */
+#define WIFI_LOG_QUEUE_LEN      16
+
 
 /*------------------------------------------------------------------------------------------------------------------
  *  数据结构定义
@@ -120,9 +139,53 @@ typedef struct
  */
 extern wifi_frame_t wifi_rx_frame;
 
+/**
+ * @var     wifi_log_queue
+ * @brief   日志消息队列句柄
+ * @details 各任务(生产者)调用 wifi_printf / wifi_log_callback 时, 把已格式化的
+ *          日志字符串投递到本队列; Wifi_Task(消费者)统一取出并经 WiFi 发送。
+ *          这样耗时的 UART 透传发送只发生在最低优先级的 Wifi_Task 中,
+ *          不再阻塞电机/推箱子等控制逻辑任务。
+ *          创建前为 NULL, 须先调用 wifi_log_queue_init()。
+ */
+extern QueueHandle_t wifi_log_queue;
+
 /*------------------------------------------------------------------------------------------------------------------
  *  函数声明
  *------------------------------------------------------------------------------------------------------------------*/
+
+/**
+ * @brief   创建日志消息队列 (调度器启动前调用一次)
+ *
+ * @details 在 APP_FreeRTOS_Start() 中、vTaskStartScheduler() 之前调用,
+ *          确保任何任务运行(投递日志)时队列句柄已就绪。
+ *
+ * @note    队列容量为 WIFI_LOG_QUEUE_LEN 条, 每条 WIFI_LOG_MSG_SIZE 字节。
+ */
+void wifi_log_queue_init(void);
+
+/**
+ * @brief   把一条日志投递到日志队列 (生产者 API, 非阻塞)
+ *
+ * @param   msg     [in] 已格式化好的日志字符串 (以 '\0' 结尾)
+ *
+ * @details 立即返回, 不进行任何 UART 发送, 因此可在控制循环等时间敏感任务中安全调用。
+ *          - 超过 WIFI_LOG_MSG_SIZE-1 的部分会被截断;
+ *          - 队列已满时直接丢弃本条日志(不等待), 保证生产者不被阻塞;
+ *          - 队列尚未创建(NULL)时同样直接返回。
+ *
+ * @note    真正的发送由 Wifi_Task 调用 wifi_log_flush() 完成。
+ */
+void wifi_log_enqueue(const char *msg);
+
+/**
+ * @brief   取出队列中全部待发日志并经 WiFi 发送 (消费者 API)
+ *
+ * @details 由 Wifi_Task 周期性调用, 循环 xQueueReceive 直到队列清空,
+ *          逐条调用 wifi_send_string 经 TCP 透传发出。
+ *          阻塞式的 UART 发送集中在此处(最低优先级任务), 不影响其他任务。
+ */
+void wifi_log_flush(void);
 
 /**
  * @brief   WiFi 模块初始化 (连接WiFi + 建立TCP连接)
@@ -213,11 +276,16 @@ uint8 wifi_send_floats(const float *data, uint8 count);
  * @param   fmt     [in] 格式化字符串 (用法同 printf)
  * @param   ...          可变参数
  *
- * @return  uint8   0: 成功; 1: 失败 (参数无效 / 未连接)
+ * @return  uint8   0: 已投递到日志队列(或队列满被丢弃); 1: 失败 (参数无效 / 格式化出错)
  *
  * @note    受 WIFI_DEBUG_ENABLE 总开关控制: 该宏为 0 时本函数编译为空操作。
  *
- * @warning 仅在 WiFi+TCP 连接建立后有效; 连接前的调试请用 printf 走串口。
+ * @note    本函数不直接发送, 而是把格式化后的字符串投递到日志队列(非阻塞),
+ *          由 Wifi_Task 统一取出经 WiFi 发送。因此可在任意任务中安全调用,
+ *          不会因 UART 发送耗时拖慢调用任务。
+ *
+ * @warning 仅在 WiFi+TCP 连接建立后, 实际数据才会被 Wifi_Task 发出;
+ *          连接前的调试请用 printf 走串口。
  *
  * @code
  *          wifi_printf("enc=%d speed=%.2f\r\n", enc_val, speed);
@@ -229,6 +297,9 @@ uint8 wifi_printf(const char *fmt, ...);
  * @brief   WiFi 日志回调, 注册给 SBF_SetLogCallback 后 SBF 日志自动走 WiFi
  *
  * @param   msg     [in] 已格式化的日志字符串
+ *
+ * @note    回调内部只把日志投递到队列(非阻塞), 真正的 WiFi 发送由 Wifi_Task 完成。
+ *          因此即便 SBF Log() 在电机/推箱子任务中触发, 也不会阻塞这些任务。
  *
  * @code
  *          SBF_SetLogCallback(wifi_log_callback);   // WiFi 连接后调用

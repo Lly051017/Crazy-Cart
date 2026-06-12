@@ -134,6 +134,7 @@ static float g_ref_heading = 0.0f;      /**< 参考航向角(°), Heading_Lock �
 static uint8  g_rotating = 0;           /**< 原地旋转进行中标志: 0=否, 1=正在旋转            */
 static float  g_rotate_target = 0.0f;   /**< 原地旋转目标航向角(°), [0°,360°)               */
 static uint16 g_rotate_done_cnt = 0;    /**< 旋转到位连续周期计数, 达到 ROTATE_DONE_CYCLES 判定完成 */
+static uint8  g_yaw_hold = 0;           /**< 航向修正抑制标志: 1=到位附近冻结omega(不影响陀螺积分/旋转) */
 
 /* =====================================================================
  *  内部函数
@@ -498,6 +499,7 @@ void Heading_Unlock(void)
     g_omega_pwm = 0.0f;
     g_rotating = 0;           /* 解除锁定同时取消任何进行中的旋转 */
     g_rotate_done_cnt = 0;
+    g_yaw_hold = 0;           /* 兜底清除航向修正抑制, 防止残留影响后续普通模式 */
 }
 
 /**
@@ -507,6 +509,32 @@ void Heading_Unlock(void)
 uint8 Heading_Is_Locked(void)
 {
     return g_heading_locked;
+}
+
+/**
+ * @brief  设置/解除航向修正抑制 (到位停稳专用)
+ *
+ * 背景: 小车接近段目标、本应停稳时, 航向 PID 输出 omega 仍在持续
+ * 微调四轮速度目标, 反复把轮子位置误差推出停稳容差, 导致到位判据
+ * (SegmentReached 的 s_nearCount) 反复清零、单段耗时 2s~13s 不定。
+ *
+ * 行为 (仅普通锁定模式生效):
+ *   on=1: Heading_Update() 冻结 omega=0 并复位航向PID历史,
+ *         让位置环安静收敛; 解除后 omega 由 0 渐增, 平滑恢复
+ *         (与 Heading_Rotate 启动时的 heading_pid_reset 先例一致)。
+ *   on=0: 恢复正常航向修正。
+ *
+ * 安全性:
+ *   - 不影响陀螺积分: g_heading 由 Timer2 中断的 IMU660RB_Update()
+ *     持续积分, 抑制期间产生的航向偏差在解除后仍会被修正, 不丢失。
+ *   - 不影响原地旋转: g_rotating=1 时抑制自动失效(旋转必须靠 omega 差速)。
+ *   - Heading_Unlock() 会自动清除本标志, 防止残留。
+ *
+ * 调用方: SBF_GridMove_Update (四轮误差都进停稳容差时置 1, 离开时清 0)。
+ */
+void Heading_Suppress(uint8 on)
+{
+    g_yaw_hold = (on != 0) ? 1u : 0u;
 }
 
 /**
@@ -602,6 +630,18 @@ void Heading_Update(void)
 {
     if (g_heading_locked)
     {
+        /* ── 到位停稳抑制: 四轮已贴近段目标时冻结航向修正 ──
+         * omega 清零 + PID 历史复位, 让位置环安静收敛进停稳容差;
+         * 解除后 omega 由 0 渐增(同 Heading_Rotate 先例), 平滑恢复。
+         * g_heading 积分在 Timer2 中断持续进行, 偏差不丢失。
+         * !g_rotating: 原地旋转必须靠 omega 差速, 抑制绝不生效。 */
+        if (g_yaw_hold && !g_rotating)
+        {
+            g_omega_pwm = 0.0f;
+            heading_pid_reset();
+            return;
+        }
+
         /* 误差参考航向:
          *   旋转模式(g_rotating=1) — 以旋转目标航向 g_rotate_target 为基准,
          *                            航向PID自动驱动左右轮差速完成旋转。

@@ -261,6 +261,24 @@ void Heading_Unlock(void);
 uint8 Heading_Is_Locked(void);
 
 /**
+ * @brief  设置/解除航向修正抑制 (到位停稳专用)
+ *
+ * 小车四轮都贴近段目标时调用 Heading_Suppress(1) 冻结航向修正:
+ * Heading_Update() 输出 omega=0 并复位航向PID历史, 让位置环安静
+ * 收敛进停稳容差(否则 omega 持续微调四轮, 到位判据反复被打断)。
+ * 误差变大/新段开始时调用 Heading_Suppress(0) 恢复, omega 由 0 渐增。
+ *
+ * @param on  1 = 冻结航向修正; 0 = 恢复正常修正
+ *
+ * @note 仅普通锁定模式生效; 原地旋转(g_rotating)期间自动失效。
+ * @note 不影响陀螺积分(Timer2 中断), 抑制期间的航向偏差解除后仍会被修正。
+ * @note Heading_Unlock() 会自动清除本标志。
+ *
+ * 调用方: SBF_GridMove_Update (Motor_Task 10ms)。
+ */
+void Heading_Suppress(uint8 on);
+
+/**
  * @brief  航向更新与 PID 计算 (每 10ms 控制周期调用)
  *
  * 必须在 Motor_Task 的 10ms 循环中、

@@ -241,26 +241,52 @@ static void walk_flood(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
     }
 }
 
-/* ───────────────────────── 小车自由行走最短路(带回溯) ───────────────────────── */
+/* ───────────────────────── 小车自由行走最短路(带回溯, 转弯最少) ───────────────────────── */
 
-/* BFS 父节点记录: s_parent[x][y] = 从该格的前驱坐标, (-1,-1) 表示未访问 */
-static GridPos s_parent[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
+/* (位置, 进入方向) 状态空间 Dijkstra:
+ *   主代价 = 步数 × WP_STEP_W, 次代价 = 转弯数 × 1。
+ *   WP_STEP_W 大于单条路径可能的最大转弯数(≤192) → 步数永远优先,
+ *   返回的仍是"格数最短"路径; 在所有等长最短路中选转弯最少的一条。
+ *
+ * 意义: 普通 BFS 受方向遍历顺序影响常返回之字形路径(右/下/右/下...),
+ *   CompressPath 压出 5~6 段; 转弯最少则返回 L 形(右右右/下下), 段数最少
+ *   → 小车段间停稳次数最少 → 总耗时最短。
+ *
+ * 状态数 = 16×12×4 = 768, 线性扫描 Dijkstra 最坏 ~59 万次比较,
+ * 仅在规划阶段(Sokoban_Task)一次性执行, 耗时毫秒级, 可忽略。 */
+#define WP_STATES  (GRID_WIDTH_MAX * GRID_HEIGHT_MAX * 4)
+#define WP_STEP_W  1024u            /* 步数权重: 必须 > 单状态链最大转弯数(<768) */
+#define WP_INF     0xFFFFFFFFu
+
+static uint32_t s_wpCost[WP_STATES];   /* 状态最小代价(uint32: 767边×1024+转弯 远小于上限, 无回绕) */
+static int16_t  s_wpPrev[WP_STATES];   /* 前驱状态索引, -1=起点/未达 */
+static uint8_t  s_wpDone[WP_STATES];   /* Dijkstra 已确定标记 */
+
+/** @brief (位置, 方向) → 状态索引 */
+static inline int wp_idx(GridPos p, uint8_t d)
+{
+    return ((int)p.x * GRID_HEIGHT_MAX + (int)p.y) * 4 + (int)d;
+}
 
 /**
- * @brief BFS 求小车自由行走(不推箱子)的最短路径, 并回溯输出完整路径坐标。
+ * @brief 求小车自由行走(不推箱子)的最短路径, 等长路径中转弯最少。
  * @param grid     地图(仅墙体不可通行)
  * @param start    起点坐标
  * @param target   终点坐标
+ * @param startDir 起点运动方向偏好(0~3=Direction): 第一段与之相同则不计转弯,
+ *                 使路径尽量延续小车当前运动方向(可与队列前一段合并);
+ *                 传 SBF_DIR_ANY(≥4) 表示无偏好。
  * @param path     输出路径坐标数组(从 start 到 target)
  * @param pathLen  输出路径长度(格数)
  * @return 1 找到路径 / 0 不可达
  *
- * @note 使用全局静态数组 s_walk、s_bfsQ、s_parent 和 s_pathTmp。
- *       不考虑箱子, 只考虑墙体。
+ * @note 使用全局静态数组 s_wpCost/s_wpPrev/s_wpDone(~4KB, 不占任务栈)。
+ *       不考虑箱子, 只考虑墙体。路径格数与原 BFS 版完全一致(仍是最短),
+ *       仅在等长路径间的取舍不同, 不影响 SolveAll 的代价统计。
  */
 uint8_t SBF_FindWalkPath(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
                          uint8_t w, uint8_t h,
-                         GridPos start, GridPos target,
+                         GridPos start, GridPos target, uint8_t startDir,
                          GridPos *path, uint16_t *pathLen)
 {
     /* 起点/终点不可通行 → 无解 */
@@ -269,41 +295,70 @@ uint8_t SBF_FindWalkPath(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
         return 0;
     }
 
-    /* 初始化 BFS 辅助数据结构 */
-    for (uint8_t x = 0; x < w; x++)
-        for (uint8_t y = 0; y < h; y++) {
-            s_walk[x][y] = -1;
-            s_parent[x][y] = pos_make(-1, -1);     /* (-1,-1) 标记未访问 */
+    /* 起点即终点: 路径仅含起点本身(与原 BFS 行为一致) */
+    if (pos_eq(start, target)) {
+        path[0] = start;
+        if (pathLen) *pathLen = 1;
+        return 1;
+    }
+
+    /* 初始化状态空间 */
+    for (int i = 0; i < WP_STATES; i++) {
+        s_wpCost[i] = WP_INF;
+        s_wpPrev[i] = -1;
+        s_wpDone[i] = 0;
+    }
+
+    /* 起点 4 个朝向状态: 与 startDir 同向代价 0, 否则记 1 次"虚拟转弯"
+     * → 第一段优先延续当前运动方向(无偏好时 4 向均 0, 不影响最短性) */
+    for (uint8_t d = 0; d < 4; d++) {
+        s_wpCost[wp_idx(start, d)] = (startDir < 4 && d != startDir) ? 1u : 0u;
+    }
+
+    /* 线性扫描 Dijkstra */
+    while (1) {
+        uint32_t best = WP_INF;
+        int bi = -1;
+        for (int i = 0; i < WP_STATES; i++) {
+            if (!s_wpDone[i] && s_wpCost[i] < best) { best = s_wpCost[i]; bi = i; }
         }
+        if (bi < 0) break;                          /* 无可扩展状态, 结束 */
+        s_wpDone[bi] = 1;
 
-    /* BFS 标准流程 */
-    uint16_t head = 0, tail = 0;
-    s_bfsQ[tail++] = start;
-    s_walk[start.x][start.y] = 0;
+        int cell = bi >> 2;
+        uint8_t d  = (uint8_t)(bi & 3);
+        GridPos p  = pos_make(cell / GRID_HEIGHT_MAX, cell % GRID_HEIGHT_MAX);
+        if (pos_eq(p, target)) continue;            /* 终点不外扩(代价已确定) */
 
-    uint8_t found = 0;
-    while (head < tail) {
-        GridPos cur = s_bfsQ[head++];               /* 出队 */
-        if (pos_eq(cur, target)) { found = 1; break; }  /* 到达目标 */
-        for (uint8_t d = 0; d < 4; d++) {
-            GridPos nb = pos_add(cur, s_off[d]);
-            if (!cell_walkable(grid, nb, w, h)) continue;   /* 不可通行 */
-            if (s_walk[nb.x][nb.y] >= 0) continue;           /* 已访问 */
-            s_walk[nb.x][nb.y] = (int16_t)(s_walk[cur.x][cur.y] + 1);
-            s_parent[nb.x][nb.y] = cur;                      /* 记录前驱 */
-            s_bfsQ[tail++] = nb;                             /* 入队 */
+        for (uint8_t nd = 0; nd < 4; nd++) {
+            GridPos nb = pos_add(p, s_off[nd]);
+            if (!cell_walkable(grid, nb, w, h)) continue;
+            uint32_t nc = s_wpCost[bi] + WP_STEP_W + ((nd != d) ? 1u : 0u);
+            int ni = wp_idx(nb, nd);
+            if (nc < s_wpCost[ni]) {
+                s_wpCost[ni] = nc;
+                s_wpPrev[ni] = (int16_t)bi;
+            }
         }
     }
-    if (!found) { if (pathLen) *pathLen = 0; return 0; }
 
-    /* 回溯: 从 target 沿 s_parent 回到 start, 暂存于临时数组 */
+    /* 终点 4 个朝向状态取代价最小者 */
+    int ti = -1;
+    {
+        uint32_t bestc = WP_INF;
+        for (uint8_t d = 0; d < 4; d++) {
+            int i = wp_idx(target, d);
+            if (s_wpCost[i] < bestc) { bestc = s_wpCost[i]; ti = i; }
+        }
+    }
+    if (ti < 0) { if (pathLen) *pathLen = 0; return 0; }
+
+    /* 回溯状态链 → 格子序列(每条边移动一格, 链上状态与路径格一一对应) */
     static GridPos s_pathTmp[SBF_MAX_PATH];
     uint16_t n = 0;
-    GridPos t = target;
-    while (!(t.x == -1 && t.y == -1)) {
-        if (n < SBF_MAX_PATH) s_pathTmp[n++] = t;
-        if (pos_eq(t, start)) break;
-        t = s_parent[t.x][t.y];                     /* 回溯到前驱 */
+    for (int si = ti; si >= 0 && n < SBF_MAX_PATH; si = s_wpPrev[si]) {
+        int cell = si >> 2;
+        s_pathTmp[n++] = pos_make(cell / GRID_HEIGHT_MAX, cell % GRID_HEIGHT_MAX);
     }
 
     /* 反转得到 start → target 的正序路径 */
@@ -648,7 +703,12 @@ uint8_t SBF_SolveAll(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
             s_work[x][y] = (grid[x][y] == GRID_OBSTACLE) ? GRID_OBSTACLE : GRID_EMPTY;
 
     uint16_t rlen = 0;
-    if (SBF_FindWalkPath(s_work, w, h, carPos, launchZone, plan->returnPath, &rlen)) {
+    /* 返回路径第一段优先延续最后一次推动方向(可与队列末推段合并, 省一次停顿) */
+    uint8_t retDir = (plan->pushCount > 0)
+                   ? (uint8_t)plan->push[plan->pushCount - 1].pushDir
+                   : SBF_DIR_ANY;
+    if (SBF_FindWalkPath(s_work, w, h, carPos, launchZone, retDir,
+                         plan->returnPath, &rlen)) {
         plan->returnLen = rlen;
         if (rlen > 0) plan->totalCarCost += (uint16_t)(rlen - 1);  /* 返回步数 = 路径格数 - 1 */
         plan->carEnd = launchZone;                                   /* 小车回到发车区 */
@@ -921,7 +981,12 @@ uint8_t SBF_SolveLabeled(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
             s_work[x][y] = (grid[x][y] == GRID_OBSTACLE) ? GRID_OBSTACLE : GRID_EMPTY;
 
     uint16_t rlen = 0;
-    if (SBF_FindWalkPath(s_work, w, h, carPos, launchZone, plan->returnPath, &rlen)) {
+    /* 返回路径第一段优先延续最后一次推动方向(可与队列末推段合并, 省一次停顿) */
+    uint8_t retDir = (plan->pushCount > 0)
+                   ? (uint8_t)plan->push[plan->pushCount - 1].pushDir
+                   : SBF_DIR_ANY;
+    if (SBF_FindWalkPath(s_work, w, h, carPos, launchZone, retDir,
+                         plan->returnPath, &rlen)) {
         plan->returnLen = rlen;
         if (rlen > 0) plan->totalCarCost += (uint16_t)(rlen - 1);
         plan->carEnd = launchZone;

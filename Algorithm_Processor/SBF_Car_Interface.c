@@ -92,6 +92,14 @@ static uint8_t         s_gridH = GRID_HEIGHT_MAX;
 /* 本地 BFS 队列 */
 static GridPos s_localBfsQ[GRID_WIDTH_MAX * GRID_HEIGHT_MAX];
 
+/* ── 大型工作缓冲区（静态, 不占任务栈）──
+ * 以下缓冲区仅在规划/演示阶段被 Sokoban_Task 单线程串行使用,
+ * Motor_Task 的 SBF_GridMove_Update 不会触碰, 无并发冲突。
+ * 转为静态后 Sokoban_Task 的栈需求大幅下降, 栈尺寸可显著缩小。 */
+static uint8_t s_walkGridBuf[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];  /* BFS 行走地图(箱子=障碍) */
+static uint8_t s_simGridBuf[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];   /* 预计算用模拟网格 */
+static uint8_t s_demoGrid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];     /* Demo 关卡地图(各 Demo 复用) */
+
 /* ── 运动段队列（预计算 + 连续执行，消除卡顿）── */
 static SBF_MotionSegment s_motionQueue[SBF_MAX_SEGMENTS];   /* 运动段数据 */
 static uint16_t s_motionCount          = 0;   /* 队列总段数 */
@@ -175,7 +183,7 @@ static void BuildWalkGrid(uint8_t walkGrid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX])
  */
 static uint8_t FindNearestAdjacentCell(GridPos target, GridPos *adj)
 {
-    uint8_t walkGrid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
+    uint8_t (*walkGrid)[GRID_HEIGHT_MAX] = s_walkGridBuf;   /* 静态缓冲, 不占任务栈 */
     BuildWalkGrid(walkGrid);
 
     if (!SBF_IsValidPos(s_carPos, s_gridW, s_gridH)) return 0;
@@ -366,7 +374,27 @@ uint8_t SBF_GridMove_Is_Done(void) { return (s_moveState == SBF_MOVE_DONE) ? 1u 
 
 static uint16_t s_nearCount = 0;      /* 四轮均在松容差内的连续周期计数 */
 
-static uint8_t SegmentReached(void)
+/**
+ * @brief 四轮接近检测 — 四轮位置误差是否都已进入停稳容差
+ *
+ * 供两处使用:
+ *   ① SBF_GridMove_Update 据此冻结/恢复航向修正(Heading_Suppress),
+ *      防止 omega 持续微调四轮、反复打断停稳计数;
+ *   ② SegmentReached 的兜底判据(同一结果传入, 保证两者一致)。
+ */
+static uint8_t AllWheelsNear(void)
+{
+    const uint8_t ch[4] = {CASCADE_CH_L1, CASCADE_CH_L2,
+                           CASCADE_CH_R1, CASCADE_CH_R2};
+    for (uint8_t i = 0; i < 4; i++) {
+        int32_t e = (int32_t)Fuzzy_PID_Get_Error(ch[i]);
+        if (e < 0) e = -e;
+        if (e > SBF_SETTLE_TOL_PULSES) return 0;
+    }
+    return 1;
+}
+
+static uint8_t SegmentReached(uint8_t allNear)
 {
     /* ① 精确: 四轮 Fuzzy 死区同步锁定（最优判据，原逻辑） */
     if (Fuzzy_PID_Is_Locked(CASCADE_CH_L1) &&
@@ -377,15 +405,7 @@ static uint8_t SegmentReached(void)
         return 1;
     }
 
-    /* ② 兜底: 四轮误差都进松容差并保持 → 判定停稳到位 */
-    const uint8_t ch[4] = {CASCADE_CH_L1, CASCADE_CH_L2,
-                           CASCADE_CH_R1, CASCADE_CH_R2};
-    uint8_t allNear = 1;
-    for (uint8_t i = 0; i < 4; i++) {
-        int32_t e = (int32_t)Fuzzy_PID_Get_Error(ch[i]);
-        if (e < 0) e = -e;
-        if (e > SBF_SETTLE_TOL_PULSES) { allNear = 0; break; }
-    }
+    /* ② 兜底: 四轮误差都进松容差(allNear, 由调用方算好传入)并保持 → 停稳到位 */
     s_nearCount = allNear ? (uint16_t)(s_nearCount + 1) : 0;
     if (s_nearCount >= SBF_SETTLE_CYCLES) {
         s_nearCount = 0;
@@ -406,17 +426,26 @@ static uint8_t SegmentReached(void)
  */
 void SBF_GridMove_Update(void)
 {
+    /* ⓪ 到位附近冻结航向修正:
+     * 四轮误差都进停稳容差时, omega 若继续微调四轮会反复打断停稳
+     * 计数(单段耗时 2s~13s 不定的根因)。冻结让位置环安静收敛;
+     * 误差变大(新段开始)自动解冻。旋转中绝不冻结(差速靠 omega)。 */
+    uint8_t near = AllWheelsNear();
+    Heading_Suppress(near && !IMU660RB_Is_Rotating());
+
     /* ① IMU 航向融合 + PID 级联计算 + 电机输出 */
     Heading_Update();
     Cascade_PID_Calculate(0xFF);
     Cascade_PID_Drive_All_Motor();
 
     /* ② 到位判据: 精确同步锁定 OR 停稳兜底（防严格锁定永不触发而卡死） */
-    if (!SegmentReached())
+    if (!SegmentReached(near))
         return;  /* 还未到位，等待下次更新 */
 
     /* ③ 单段模式 → 直接完成 */
-    if (!s_queueActive) {
+    if (!s_queueActive)
+    {
+        Heading_Suppress(0);   /* 清抑制: 后续 Turn_180/普通模式不受影响 */
         s_moveState = SBF_MOVE_DONE;
         return;
     }
@@ -432,9 +461,10 @@ void SBF_GridMove_Update(void)
     /* ⑤ 检查是否全部完成 */
     uint16_t next = s_motionIndex + 1;
     if (next >= s_motionCount) {
+        Heading_Suppress(0);   /* 清抑制: Motor_Task 普通模式航向修正恢复正常 */
         s_moveState   = SBF_MOVE_DONE;
         s_queueActive = 0;
-        /* 降为 level 2: 不让 Motor_Task(256字栈 / 10ms 闭环)直接发 WiFi。
+        /* 降为 level 2: 不让 Motor_Task(512字栈 / 10ms 闭环)直接发 WiFi。
          * 队列完成提示改由 Sokoban_Task 在 SBF_GridMove_Wait 末尾输出。 */
         Log(2, "[SBF] 运动队列全部 %d 段完成\r\n", s_motionCount);
         return;
@@ -443,6 +473,7 @@ void SBF_GridMove_Update(void)
     /* ⑥ 掉头检查: 如果下一段方向与当前车头相反 → 原地 180° 旋转 */
     if (s_segmentNeedTurn[next]) {
         Log(2, "[SBF] 段间掉头 180°\r\n");
+        Heading_Suppress(0);   /* 显式解冻(旋转分支本就绕过抑制, 此为双保险) */
         Cascade_PID_Clear_Position(0xFF);
         Heading_Rotate(180.0f);
         while (IMU660RB_Is_Rotating()) {
@@ -469,7 +500,7 @@ void SBF_GridMove_Wait(void)
 {
     /* 段进度打印放在本函数（运行于 Sokoban_Task, 4096 字栈, 优先级 3）,
      * 而非 Motor_Task 的 SBF_GridMove_Update —— 避免在 10ms 控制闭环里
-     * 发 WiFi 拖慢控制 / 撑爆 Motor_Task 的 256 字小栈。
+     * 发 WiFi 拖慢控制 / 撑爆 Motor_Task 的 512 字小栈。
      *
      * 仅队列模式 (s_queueActive) 上报; lastReported 初值取当前段索引,
      * 避开与 MotionQueue_Begin 已打印的"段 1"重复。
@@ -486,9 +517,10 @@ void SBF_GridMove_Wait(void)
                 const char *segType =
                     (s_motionQueue[idx].type == SBF_SEG_PUSH)    ? "推"   :
                     (s_motionQueue[idx].type == SBF_SEG_DELIVER) ? "送达" : "走";
-                Log(1, "[SBF] 执行段 %d/%d dir=%s [%s]\r\n",
+                Log(1, "[SBF] 执行段 %d/%d dir=%s ×%d [%s]\r\n",
                     idx + 1, s_motionCount,
-                    SBF_HeadingName(s_motionQueue[idx].dir), segType);
+                    SBF_HeadingName(s_motionQueue[idx].dir),
+                    (int)s_motionQueue[idx].cells, segType);
             }
         }
         vTaskDelay(pdMS_TO_TICKS(10));
@@ -506,6 +538,7 @@ void SBF_GridMove_Wait(void)
  */
 void SBF_GridMove_Abort(void)
 {
+    Heading_Suppress(0);       /* 清航向修正抑制, 防止残留 */
     Cascade_PID_Clear_Position(0xFF);
     Motor_Stop();
     s_moveState   = SBF_MOVE_IDLE;
@@ -612,12 +645,13 @@ static uint8_t WalkTo(GridPos target)
         s_carPos.x, s_carPos.y, target.x, target.y);
     if (s_carPos.x == target.x && s_carPos.y == target.y) return 1;
 
-    uint8_t walkGrid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
+    uint8_t (*walkGrid)[GRID_HEIGHT_MAX] = s_walkGridBuf;   /* 静态缓冲, 不占任务栈 */
     BuildWalkGrid(walkGrid);
 
     uint16_t pathLen = 0;
     if (!SBF_FindWalkPath(walkGrid, s_gridW, s_gridH,
-                          s_carPos, target, s_walkPath, &pathLen)) {
+                          s_carPos, target, (uint8_t)s_currentHeading,
+                          s_walkPath, &pathLen)) {
         Log(1, "[SBF] WalkTo 失败: 无路径\r\n");
         return 0;
     }
@@ -664,7 +698,13 @@ static void ExecuteSinglePush(const PushStep *ps)
 
 /**
  * @brief 将 BFS 路径转换为 SBF_MotionSegment 序列，追加到队列
- * @return 追加的段数
+ *
+ * 队尾同向合并: 路径首段方向与队尾段相同时直接并入队尾(cells 相加),
+ * 不产生新段。物理连续性由预计算的顺序性保证 —— 队尾段终点恒等于
+ * 本路径起点(simCar), 同向即一条直线, 合并后一次走完, 省一次段间停稳。
+ * 合并时保留队尾原类型标签(推/送达不被行走冲掉)。
+ *
+ * @return 实际新增的段数(首段被并入队尾时比压缩段数少 1, 调用方 qIdx += 返回值仍正确)
  */
 static uint16_t AppendPathToQueue(const GridPos *path, uint16_t len,
                                   SBF_SegmentType_t type,
@@ -672,12 +712,23 @@ static uint16_t AppendPathToQueue(const GridPos *path, uint16_t len,
 {
     if (len < 2) return 0;
     uint16_t segCount = CompressPath(path, len, s_segments);
-    for (uint16_t i = 0; i < segCount && (queueOffset + i) < SBF_MAX_SEGMENTS; i++) {
-        s_motionQueue[queueOffset + i].dir   = s_segments[i].dir;
-        s_motionQueue[queueOffset + i].cells = s_segments[i].cells;
-        s_motionQueue[queueOffset + i].type  = type;
+    uint16_t added = 0;
+    for (uint16_t i = 0; i < segCount; i++) {
+        /* 首段与队尾同向 → 并入队尾 */
+        if (i == 0 && queueOffset > 0 &&
+            s_motionQueue[queueOffset - 1].dir == s_segments[0].dir &&
+            (uint16_t)s_motionQueue[queueOffset - 1].cells + s_segments[0].cells <= 255u) {
+            s_motionQueue[queueOffset - 1].cells =
+                (uint8_t)(s_motionQueue[queueOffset - 1].cells + s_segments[0].cells);
+            continue;
+        }
+        if ((uint16_t)(queueOffset + added) >= SBF_MAX_SEGMENTS) break;
+        s_motionQueue[queueOffset + added].dir   = s_segments[i].dir;
+        s_motionQueue[queueOffset + added].cells = s_segments[i].cells;
+        s_motionQueue[queueOffset + added].type  = type;
+        added++;
     }
-    return segCount;
+    return added;
 }
 
 /* ================================================================
@@ -748,8 +799,8 @@ static uint16_t PrecomputeMotionQueue(Direction startHeading)
 {
     uint16_t qIdx = 0;
 
-    /* 模拟网格: 用于 BFS 寻路，不影响 s_runtimeGrid */
-    uint8_t simGrid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
+    /* 模拟网格: 用于 BFS 寻路，不影响 s_runtimeGrid (静态缓冲, 不占任务栈) */
+    uint8_t (*simGrid)[GRID_HEIGHT_MAX] = s_simGridBuf;
     for (uint8_t x = 0; x < s_gridW; x++)
         for (uint8_t y = 0; y < s_gridH; y++)
             simGrid[x][y] = s_runtimeGrid[x][y];
@@ -761,40 +812,63 @@ static uint16_t PrecomputeMotionQueue(Direction startHeading)
         if (s_abortFlag) break;
         PushStep *ps = &s_plan.push[k];
 
-        /* ① 构建行走地图（箱子=障碍物，小车不能穿过箱子） */
-        uint8_t walkGrid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
+        /* ① 构建行走地图（箱子=障碍物，小车不能穿过箱子）(静态缓冲, 不占任务栈) */
+        uint8_t (*walkGrid)[GRID_HEIGHT_MAX] = s_walkGridBuf;
         for (uint8_t x = 0; x < s_gridW; x++)
             for (uint8_t y = 0; y < s_gridH; y++)
                 walkGrid[x][y] = (simGrid[x][y] == GRID_BOX)
                                ? GRID_OBSTACLE : simGrid[x][y];
 
-        /* ② BFS 寻路: 小车当前位置 → 推动站位 */
+        /* ② 寻路: 小车当前位置 → 推动站位
+         * (等长最短路中转弯最少; 第一段优先延续当前运动方向 simHeading,
+         *  便于与队列前一段同向合并, 进一步减少停顿) */
         uint16_t pathLen = 0;
         if (!SBF_FindWalkPath(walkGrid, s_gridW, s_gridH,
-                              simCar, ps->carStand, s_walkPath, &pathLen)) {
+                              simCar, ps->carStand, (uint8_t)simHeading,
+                              s_walkPath, &pathLen)) {
             Log(1, "[SBF] 预计算: 无法到达站位 (%d,%d)\r\n",
                 ps->carStand.x, ps->carStand.y);
             s_lastError = SBF_ERR_NO_PATH;
             return 0;
         }
 
-        /* ③ 将 BFS 路径压缩并追加到运动队列 */
+        /* ③ 将路径压缩并追加到运动队列
+         * 注意: 首段与队尾同向时会并入队尾, 返回的新增段数可能为 0,
+         *       故 ④ 用 pathLen 判断是否实际移动, 不能用 n。 */
         uint16_t n = AppendPathToQueue(s_walkPath, pathLen, SBF_SEG_WALK, qIdx);
         qIdx += n;
 
         /* ④ 更新模拟小车位置和朝向（到达站位） */
-        if (n > 0) {
+        if (pathLen >= 2) {
             simCar = ps->carStand;
-            simHeading = s_segments[n - 1].dir;  /* 最后一段的方向 */
+            /* 末段方向直接取路径最后两格(不依赖压缩结果, 合并与否均正确) */
+            simHeading = SBF_GetHeading(s_walkPath[pathLen - 2],
+                                        s_walkPath[pathLen - 1]);
         }
 
-        /* ⑤ 追加推动段（1格） */
-        if (qIdx < SBF_MAX_SEGMENTS) {
+        /* ⑤ 追加推动段 — 队尾同向即合并为一段
+         *
+         * 物理连续性: 按预计算顺序, 队尾段终点恒等于本步推动起点
+         * (= simCar = carStand), 同向即一条直线, 可安全 cells++:
+         *   - 队尾是同向推段(连推): 推完第 k 步小车位于 boxFrom(k),
+         *     第 k+1 步站位 = boxTo(k)−dir = boxFrom(k) → 必然相邻同向;
+         *   - 队尾是同向行走段(走位末段顺着推动方向滑入站位): 直线
+         *     走到站位后不停顿、继续同向推 1 格, 同样连续。
+         * 消除逐格/接缝处的到位停稳等待(原先 4 连推 = 4 次完整停稳)。
+         * 合并段类型升级为推/送达(段末动作是推, 标签以推为准)。 */
+        {
             SBF_SegmentType_t t = ps->delivers ? SBF_SEG_DELIVER : SBF_SEG_PUSH;
-            s_motionQueue[qIdx].dir   = ps->pushDir;
-            s_motionQueue[qIdx].cells = 1;
-            s_motionQueue[qIdx].type  = t;
-            qIdx++;
+            if (qIdx > 0 &&
+                s_motionQueue[qIdx - 1].dir  == ps->pushDir &&
+                s_motionQueue[qIdx - 1].cells < 255) {
+                s_motionQueue[qIdx - 1].cells++;
+                s_motionQueue[qIdx - 1].type = t;
+            } else if (qIdx < SBF_MAX_SEGMENTS) {
+                s_motionQueue[qIdx].dir   = ps->pushDir;
+                s_motionQueue[qIdx].cells = 1;
+                s_motionQueue[qIdx].type  = t;
+                qIdx++;
+            }
         }
 
         /* ⑥ 更新模拟网格 — 箱子移动（或送达消失） */
@@ -918,7 +992,7 @@ cleanup:
 
 void SBF_Demo_Run_Level1(void)
 {
-    uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
+    uint8_t (*grid)[GRID_HEIGHT_MAX] = s_demoGrid;   /* 静态缓冲, 不占任务栈 */
     SBF_GridInit(grid);
 
     {
@@ -959,7 +1033,7 @@ void SBF_Demo_Run_Level1(void)
 
 void SBF_Demo_Run_Level2(void)
 {
-    uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
+    uint8_t (*grid)[GRID_HEIGHT_MAX] = s_demoGrid;   /* 静态缓冲, 不占任务栈 */
     SBF_GridInit(grid);
 
     {
@@ -982,8 +1056,8 @@ void SBF_Demo_Run_Level2(void)
     s_currentHeading = DIR_UP;
     s_moveState      = SBF_MOVE_IDLE;
 
-    /* ── ② 获取场景 ── */
-    SBF_Recognition scene;
+    /* ── ② 获取场景 ── (识别结果较大, 静态存放, 不占任务栈) */
+    static SBF_Recognition scene;
     if (!SBF_RecognizeScene(&scene)) {
         Log(0, "[Sokoban] 识别失败\r\n");
         return;
@@ -993,14 +1067,15 @@ void SBF_Demo_Run_Level2(void)
 
     /* ── ③ 构建面向序列 + 逐项走到相邻格面向物品 ── */
     {
-        GridPos items[SBF_MAX_BOXES * 2];
+        /* 面向序列缓冲较大, 静态存放, 不占任务栈 */
+        static GridPos items[SBF_MAX_BOXES * 2];
         uint8_t n = scene.boxCount + scene.targetCount;
         for (uint8_t i = 0; i < scene.boxCount; i++)
             items[i] = scene.boxes[i].pos;
         for (uint8_t i = 0; i < scene.targetCount; i++)
             items[scene.boxCount + i] = scene.targets[i].pos;
 
-        SBF_FacingStep seq[SBF_MAX_BOXES * 2];
+        static SBF_FacingStep seq[SBF_MAX_BOXES * 2];
         uint8_t m = SBF_BuildFacingSequence(grid, GRID_WIDTH_MAX, GRID_HEIGHT_MAX,
                                             carStart, items, n, seq);
         Log(0, "[Sokoban] 开始逐项识别 (%d 项)...\r\n", m);
@@ -1029,16 +1104,16 @@ void SBF_Demo_Run_Level2(void)
     /* ── ④ 返回起点 + 规划 ── */
     WalkTo(carStart);
 
-    SokobanPlan plan;
+    /* 直接求解到静态规划缓存 s_plan (SokobanPlan 约 4.5KB,
+     * 原先开在任务栈上再整体拷贝, 既占栈又多一次大拷贝) */
     if (!SBF_SolveLabeled(grid, GRID_WIDTH_MAX, GRID_HEIGHT_MAX,
-                          carStart, launchZone, &scene, &plan)) {
+                          carStart, launchZone, &scene, &s_plan)) {
         Log(0, "[Sokoban] 规划失败\r\n");
         return;
     }
-    Log(0, "[Sokoban] 规划完成: %d 步推动\r\n", plan.pushCount);
+    Log(0, "[Sokoban] 规划完成: %d 步推动\r\n", s_plan.pushCount);
 
     /* ── ⑤ 执行 ── */
-    s_plan       = plan;
     s_planCached = 1;
     RuntimeGrid_Init(grid);
     s_carPos = carStart;
@@ -1067,7 +1142,7 @@ void SBF_Demo_Run_Level2(void)
  */
 void SBF_Demo_Test(void)
 {
-    uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
+    uint8_t (*grid)[GRID_HEIGHT_MAX] = s_demoGrid;   /* 静态缓冲, 不占任务栈 */
     SBF_GridInit(grid);
 
     /* 仅边界设为墙体，内部全空 */
@@ -1220,7 +1295,7 @@ void SBF_Demo_Test(void)
  */
 void SBF_Demo_SimplePush(void)
 {
-    uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
+    uint8_t (*grid)[GRID_HEIGHT_MAX] = s_demoGrid;   /* 静态缓冲, 不占任务栈 */
     SBF_GridInit(grid);
 
     /* ── 边界墙体 ── */

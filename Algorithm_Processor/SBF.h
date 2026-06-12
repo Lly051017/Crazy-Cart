@@ -359,15 +359,25 @@ uint8_t SBF_SolvePush(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
                       PushStep *outPush, uint16_t *outCount,
                       GridPos *outCarEnd, GridPos *outTarget, int16_t *outCost);
 
+/** @brief SBF_FindWalkPath 的 startDir 取值: 无方向偏好 */
+#define SBF_DIR_ANY  0xFFu
+
 /**
- * @brief 小车自由行走最短路 (BFS)。GRID_OBSTACLE 不可通行，其余可通行。
+ * @brief 小车自由行走最短路, 等长路径中转弯最少。GRID_OBSTACLE 不可通行，其余可通行。
+ *
+ * (位置,方向) 状态 Dijkstra: 主代价=步数、次代价=转弯数 → 路径格数仍是
+ * 最短(与旧 BFS 一致), 但在等长路径中选转弯最少的一条(L 形优于之字形),
+ * 压缩后段数最少 → 小车段间停稳次数最少。
+ *
+ * @param      startDir 起点运动方向偏好(0~3=Direction): 第一段与之同向不计
+ *                      转弯, 使路径尽量延续小车当前运动方向; SBF_DIR_ANY=无偏好
  * @param[out] path    路径(含起点与终点)
  * @param[out] pathLen 路径格数
  * @return 1=找到，0=不可达
  */
 uint8_t SBF_FindWalkPath(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
                          uint8_t w, uint8_t h,
-                         GridPos start, GridPos target,
+                         GridPos start, GridPos target, uint8_t startDir,
                          GridPos *path, uint16_t *pathLen);
 
 #endif /* SBF_H */

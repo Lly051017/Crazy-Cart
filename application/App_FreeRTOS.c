@@ -41,7 +41,7 @@ TaskHandle_t Start_Task_Handle;
 void Start_Task(void *param);
 
 #define Motor_Task_PRIORITY 2
-#define Motor_Task_STACK_SIZE 256
+#define Motor_Task_STACK_SIZE 512
 TaskHandle_t Motor_Task_Handle;
 void Motor_Task(void *param);
 
@@ -58,6 +58,11 @@ void Speed_Task(void *param);
 TaskHandle_t Wifi_Task_Handle;
 void Wifi_Task(void *param);
 
+/* Sokoban_Task 栈 4096 字 (16KB):
+ * 物理运动控制(PID 计算/电机驱动)运行在 Motor_Task 的 SBF_GridMove_Update,
+ * 本任务只做规划与等待。SBF_Car_Interface.c 的大缓冲(SokobanPlan ≈4.5KB、
+ * 多张 16×12 网格)已转为静态存储, 实际栈高水位 2KB 以内;
+ * 保留 4096 字是刻意留大裕量(堆 64KB 充足), 杜绝栈溢出风险。 */
 #define Sokoban_Task_PRIORITY 3
 #define Sokoban_Task_STACK_SIZE 4096
 TaskHandle_t Sokoban_Task_Handle;
@@ -89,6 +94,11 @@ void APP_FreeRTOS_Start(void)
 {
     /* 先创建 WiFi 就绪信号量(空), 必须早于任何任务运行, 避免 give/take 时句柄为空 */
     Wifi_Ready_Sem = xSemaphoreCreateBinary();
+
+    /* 创建日志消息队列, 必须早于任何任务运行:
+     * 各任务的日志(SBF Log / wifi_printf)投递到此队列, 由 Wifi_Task 统一发送,
+     * 把耗时的 UART 透传发送从控制逻辑任务转移到最低优先级的 Wifi_Task。 */
+    wifi_log_queue_init();
 
     xTaskCreate(Start_Task, "Start_Task", START_TASK_STACK_SIZE, NULL, START_TASK_PRIORITY, &Start_Task_Handle);
     vTaskStartScheduler();
@@ -228,7 +238,12 @@ void Speed_Task(void *param)
  * 流程 (对应参考工程 E6_04_wifi_uart_tcp_client_demo 的 main 测试逻辑):
  *   ① wifi_module_init()      — 连接热点 + 建立 TCP Client 连接 (阻塞直到成功)
  *   ② 发送一帧测试数据         — 对应参考工程的 wifi_uart_test_buffer
- *   ③ 轮询接收并原样回显       — 收到上位机数据后解析并回传, 验证收发链路
+ *   ③ 轮询接收并原样回显       — 已暂时关闭 (循环内 #if 0); 当前只做单向日志上报
+ *
+ * 日志集中发送:
+ *   本任务还作为日志队列的唯一消费者, 每个周期调用 wifi_log_flush() 把
+ *   其他任务(经 wifi_printf / SBF Log 回调)投递的日志统一经 WiFi 发出。
+ *   耗时的 UART 透传发送集中在本任务(最低优先级), 不再阻塞电机/推箱子等任务。
  *
  * 注意:
  *   - WiFi 名称/密码在 code/wifi.h 的 WIFI_SSID / WIFI_PASSWORD 中修改
@@ -255,19 +270,31 @@ void Wifi_Task(void *param)
 
     while (1)
     {
-        /* ⑤ 轮询接收上位机下发的数据, 收到后自动解析为浮点数帧 */
+        /* ⑤ 统一发送其他任务投递到日志队列的日志 (SBF Log / wifi_printf)。
+         *    阻塞式的 UART 透传发送集中在本任务(最低优先级)完成,
+         *    其他任务只负责投递, 不再被发送耗时拖慢。 */
+        wifi_log_flush();
+
+        /* ⑥ 接收上位机下发数据的功能暂时关闭 (置 0 即可重新启用):
+         *    当前 Wifi_Task 只负责把各任务的日志统一发往上位机。 */
+#if 0
+        /* 轮询接收上位机下发的数据, 收到后自动解析为浮点数帧 */
         if (wifi_receive() > 0 && wifi_rx_frame.valid)
         {
-            /* 调试信息改用 wifi_printf 走 WiFi 输出 (替代串口 printf) */
+            /* 调试信息改用 wifi_printf 投递到日志队列 (替代串口 printf) */
             wifi_printf("\r\n[WiFi] 收到 %d 个浮点数:", wifi_rx_frame.count);
             for (uint8 i = 0; i < wifi_rx_frame.count; i++)
             {
                 wifi_printf(" %.2f", wifi_rx_frame.data[i]);
             }
 
+            /* 先把上面的回显文本发出, 再发浮点回显, 保证输出顺序正确 */
+            wifi_log_flush();
+
             /* 原样回显给上位机, 验证收发链路是否畅通 */
             wifi_send_floats(wifi_rx_frame.data, wifi_rx_frame.count);
         }
+#endif
 
         vTaskDelay(pdMS_TO_TICKS(100));
     }
