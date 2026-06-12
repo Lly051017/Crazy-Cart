@@ -25,7 +25,7 @@ if not "%~1" == "" goto debugFile
 
 @echo on 
 
-"C:\Program Files\IAR Systems\Embedded Workbench 9.2\common\bin\cspybat" -f "C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\settings\rt1064.nor_sdram_zf_dtcm.general.xcl" --backend -f "C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\settings\rt1064.nor_sdram_zf_dtcm.driver.xcl" 
+"C:\Program Files\IAR Systems\Embedded Workbench 9.2\common\bin\cspybat" -f "C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\settings\rt1064.nor_sdram_zf_dtcm.general.xcl" --backend -f "C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\settings\rt1064.nor_sdram_zf_dtcm.driver.xcl" 
 
 @echo off 
 goto end 
@@ -34,7 +34,7 @@ goto end
 
 @echo on 
 
-"C:\Program Files\IAR Systems\Embedded Workbench 9.2\common\bin\cspybat" -f "C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\settings\rt1064.nor_sdram_zf_dtcm.general.xcl" "--debug_file=%~1" --backend -f "C:\Users\Lly\Desktop\RT064Project\Crazy-Car\iar\program\settings\rt1064.nor_sdram_zf_dtcm.driver.xcl" 
+"C:\Program Files\IAR Systems\Embedded Workbench 9.2\common\bin\cspybat" -f "C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\settings\rt1064.nor_sdram_zf_dtcm.general.xcl" "--debug_file=%~1" --backend -f "C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\settings\rt1064.nor_sdram_zf_dtcm.driver.xcl" 
 
 @echo off 
 :end
