@@ -215,7 +215,6 @@ static void BuildWalkGrid(uint8_t walkGrid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX])
 static uint8_t FindNearestAdjacentCell(GridPos target, GridPos *adj)
 {
     uint8_t (*walkGrid)[GRID_HEIGHT_MAX] = s_walkGridBuf;   /* 静态缓冲, 不占任务栈 */
-    
     BuildWalkGrid(walkGrid);
 
     if (!SBF_IsValidPos(s_carPos, s_gridW, s_gridH)) return 0;
