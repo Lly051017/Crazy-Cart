@@ -33,6 +33,18 @@ C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\nor_sdram_zf_dtcm\BrowseInf
   C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\..\libraries\sdk\drives\fsl_clock.h \
   C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\..\libraries\sdk\drives\fsl_common.h \
   C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\..\libraries\sdk\drives\fsl_common_arm.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\FreeRTOS.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\FreeRTOSConfig.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\projdefs.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\portable.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\deprecated_definitions.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\portable\IAR\ARM_CM4F\portmacro.h \
+  C:\Program\ Files\IAR\ Systems\Embedded\ Workbench\ 9.2\arm\inc\c\aarch32\intrinsics.h \
+  C:\Program\ Files\IAR\ Systems\Embedded\ Workbench\ 9.2\arm\inc\c\aarch32\iar_intrinsics_common.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\mpu_wrappers.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\queue.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\task.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\list.h \
   C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\..\libraries\zf_common\zf_common_headfile.h \
   C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\..\libraries\sdk\utilities\debug_console\fsl_debug_console.h \
   C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\..\libraries\sdk\drives\fsl_iomuxc.h \
@@ -125,18 +137,6 @@ C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\nor_sdram_zf_dtcm\BrowseInf
   C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\..\libraries\components\sdmmc\sdmmc_config.h \
   C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\..\libraries\sdk\board\clock_config.h \
   C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\application\App_FreeRTOS.h \
-  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\FreeRTOS.h \
-  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\FreeRTOSConfig.h \
-  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\projdefs.h \
-  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\portable.h \
-  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\deprecated_definitions.h \
-  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\portable\IAR\ARM_CM4F\portmacro.h \
-  C:\Program\ Files\IAR\ Systems\Embedded\ Workbench\ 9.2\arm\inc\c\aarch32\intrinsics.h \
-  C:\Program\ Files\IAR\ Systems\Embedded\ Workbench\ 9.2\arm\inc\c\aarch32\iar_intrinsics_common.h \
-  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\mpu_wrappers.h \
-  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\task.h \
-  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\list.h \
-  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\queue.h \
   C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\task.h \
   C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\semphr.h \
   C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\queue.h \

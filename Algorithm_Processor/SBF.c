@@ -103,6 +103,13 @@ uint8_t SBF_SetBox(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX], GridPos p)
     grid[p.x][p.y] = GRID_BOX; return 1;
 }
 
+/** @brief 在指定位置放置炸弹, 返回 1 成功 / 0 越界 */
+uint8_t SBF_SetBomb(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX], GridPos p)
+{
+    if (!SBF_IsValidPos(p, GRID_WIDTH_MAX, GRID_HEIGHT_MAX)) return 0;
+    grid[p.x][p.y] = GRID_BOMB; return 1;
+}
+
 /** @brief 清除指定位置为空地, 返回 1 成功 / 0 越界 */
 uint8_t SBF_ClearCell(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX], GridPos p)
 {
@@ -241,26 +248,52 @@ static void walk_flood(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
     }
 }
 
-/* ───────────────────────── 小车自由行走最短路(带回溯) ───────────────────────── */
+/* ───────────────────────── 小车自由行走最短路(带回溯, 转弯最少) ───────────────────────── */
 
-/* BFS 父节点记录: s_parent[x][y] = 从该格的前驱坐标, (-1,-1) 表示未访问 */
-static GridPos s_parent[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
+/* (位置, 进入方向) 状态空间 Dijkstra:
+ *   主代价 = 步数 × WP_STEP_W, 次代价 = 转弯数 × 1。
+ *   WP_STEP_W 大于单条路径可能的最大转弯数(≤192) → 步数永远优先,
+ *   返回的仍是"格数最短"路径; 在所有等长最短路中选转弯最少的一条。
+ *
+ * 意义: 普通 BFS 受方向遍历顺序影响常返回之字形路径(右/下/右/下...),
+ *   CompressPath 压出 5~6 段; 转弯最少则返回 L 形(右右右/下下), 段数最少
+ *   → 小车段间停稳次数最少 → 总耗时最短。
+ *
+ * 状态数 = 16×12×4 = 768, 线性扫描 Dijkstra 最坏 ~59 万次比较,
+ * 仅在规划阶段(Sokoban_Task)一次性执行, 耗时毫秒级, 可忽略。 */
+#define WP_STATES  (GRID_WIDTH_MAX * GRID_HEIGHT_MAX * 4)
+#define WP_STEP_W  1024u            /* 步数权重: 必须 > 单状态链最大转弯数(<768) */
+#define WP_INF     0xFFFFFFFFu
+
+static uint32_t s_wpCost[WP_STATES];   /* 状态最小代价(uint32: 767边×1024+转弯 远小于上限, 无回绕) */
+static int16_t  s_wpPrev[WP_STATES];   /* 前驱状态索引, -1=起点/未达 */
+static uint8_t  s_wpDone[WP_STATES];   /* Dijkstra 已确定标记 */
+
+/** @brief (位置, 方向) → 状态索引 */
+static inline int wp_idx(GridPos p, uint8_t d)
+{
+    return ((int)p.x * GRID_HEIGHT_MAX + (int)p.y) * 4 + (int)d;
+}
 
 /**
- * @brief BFS 求小车自由行走(不推箱子)的最短路径, 并回溯输出完整路径坐标。
+ * @brief 求小车自由行走(不推箱子)的最短路径, 等长路径中转弯最少。
  * @param grid     地图(仅墙体不可通行)
  * @param start    起点坐标
  * @param target   终点坐标
+ * @param startDir 起点运动方向偏好(0~3=Direction): 第一段与之相同则不计转弯,
+ *                 使路径尽量延续小车当前运动方向(可与队列前一段合并);
+ *                 传 SBF_DIR_ANY(≥4) 表示无偏好。
  * @param path     输出路径坐标数组(从 start 到 target)
  * @param pathLen  输出路径长度(格数)
  * @return 1 找到路径 / 0 不可达
  *
- * @note 使用全局静态数组 s_walk、s_bfsQ、s_parent 和 s_pathTmp。
- *       不考虑箱子, 只考虑墙体。
+ * @note 使用全局静态数组 s_wpCost/s_wpPrev/s_wpDone(~4KB, 不占任务栈)。
+ *       不考虑箱子, 只考虑墙体。路径格数与原 BFS 版完全一致(仍是最短),
+ *       仅在等长路径间的取舍不同, 不影响 SolveAll 的代价统计。
  */
 uint8_t SBF_FindWalkPath(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
                          uint8_t w, uint8_t h,
-                         GridPos start, GridPos target,
+                         GridPos start, GridPos target, uint8_t startDir,
                          GridPos *path, uint16_t *pathLen)
 {
     /* 起点/终点不可通行 → 无解 */
@@ -269,41 +302,70 @@ uint8_t SBF_FindWalkPath(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
         return 0;
     }
 
-    /* 初始化 BFS 辅助数据结构 */
-    for (uint8_t x = 0; x < w; x++)
-        for (uint8_t y = 0; y < h; y++) {
-            s_walk[x][y] = -1;
-            s_parent[x][y] = pos_make(-1, -1);     /* (-1,-1) 标记未访问 */
+    /* 起点即终点: 路径仅含起点本身(与原 BFS 行为一致) */
+    if (pos_eq(start, target)) {
+        path[0] = start;
+        if (pathLen) *pathLen = 1;
+        return 1;
+    }
+
+    /* 初始化状态空间 */
+    for (int i = 0; i < WP_STATES; i++) {
+        s_wpCost[i] = WP_INF;
+        s_wpPrev[i] = -1;
+        s_wpDone[i] = 0;
+    }
+
+    /* 起点 4 个朝向状态: 与 startDir 同向代价 0, 否则记 1 次"虚拟转弯"
+     * → 第一段优先延续当前运动方向(无偏好时 4 向均 0, 不影响最短性) */
+    for (uint8_t d = 0; d < 4; d++) {
+        s_wpCost[wp_idx(start, d)] = (startDir < 4 && d != startDir) ? 1u : 0u;
+    }
+
+    /* 线性扫描 Dijkstra */
+    while (1) {
+        uint32_t best = WP_INF;
+        int bi = -1;
+        for (int i = 0; i < WP_STATES; i++) {
+            if (!s_wpDone[i] && s_wpCost[i] < best) { best = s_wpCost[i]; bi = i; }
         }
+        if (bi < 0) break;                          /* 无可扩展状态, 结束 */
+        s_wpDone[bi] = 1;
 
-    /* BFS 标准流程 */
-    uint16_t head = 0, tail = 0;
-    s_bfsQ[tail++] = start;
-    s_walk[start.x][start.y] = 0;
+        int cell = bi >> 2;
+        uint8_t d  = (uint8_t)(bi & 3);
+        GridPos p  = pos_make(cell / GRID_HEIGHT_MAX, cell % GRID_HEIGHT_MAX);
+        if (pos_eq(p, target)) continue;            /* 终点不外扩(代价已确定) */
 
-    uint8_t found = 0;
-    while (head < tail) {
-        GridPos cur = s_bfsQ[head++];               /* 出队 */
-        if (pos_eq(cur, target)) { found = 1; break; }  /* 到达目标 */
-        for (uint8_t d = 0; d < 4; d++) {
-            GridPos nb = pos_add(cur, s_off[d]);
-            if (!cell_walkable(grid, nb, w, h)) continue;   /* 不可通行 */
-            if (s_walk[nb.x][nb.y] >= 0) continue;           /* 已访问 */
-            s_walk[nb.x][nb.y] = (int16_t)(s_walk[cur.x][cur.y] + 1);
-            s_parent[nb.x][nb.y] = cur;                      /* 记录前驱 */
-            s_bfsQ[tail++] = nb;                             /* 入队 */
+        for (uint8_t nd = 0; nd < 4; nd++) {
+            GridPos nb = pos_add(p, s_off[nd]);
+            if (!cell_walkable(grid, nb, w, h)) continue;
+            uint32_t nc = s_wpCost[bi] + WP_STEP_W + ((nd != d) ? 1u : 0u);
+            int ni = wp_idx(nb, nd);
+            if (nc < s_wpCost[ni]) {
+                s_wpCost[ni] = nc;
+                s_wpPrev[ni] = (int16_t)bi;
+            }
         }
     }
-    if (!found) { if (pathLen) *pathLen = 0; return 0; }
 
-    /* 回溯: 从 target 沿 s_parent 回到 start, 暂存于临时数组 */
+    /* 终点 4 个朝向状态取代价最小者 */
+    int ti = -1;
+    {
+        uint32_t bestc = WP_INF;
+        for (uint8_t d = 0; d < 4; d++) {
+            int i = wp_idx(target, d);
+            if (s_wpCost[i] < bestc) { bestc = s_wpCost[i]; ti = i; }
+        }
+    }
+    if (ti < 0) { if (pathLen) *pathLen = 0; return 0; }
+
+    /* 回溯状态链 → 格子序列(每条边移动一格, 链上状态与路径格一一对应) */
     static GridPos s_pathTmp[SBF_MAX_PATH];
     uint16_t n = 0;
-    GridPos t = target;
-    while (!(t.x == -1 && t.y == -1)) {
-        if (n < SBF_MAX_PATH) s_pathTmp[n++] = t;
-        if (pos_eq(t, start)) break;
-        t = s_parent[t.x][t.y];                     /* 回溯到前驱 */
+    for (int si = ti; si >= 0 && n < SBF_MAX_PATH; si = s_wpPrev[si]) {
+        int cell = si >> 2;
+        s_pathTmp[n++] = pos_make(cell / GRID_HEIGHT_MAX, cell % GRID_HEIGHT_MAX);
     }
 
     /* 反转得到 start → target 的正序路径 */
@@ -488,6 +550,8 @@ uint8_t SBF_SolvePush(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
             s_recon[n].carStand = pos_sub(bf, s_off[pd]);   /* 小车站位(箱子反向相邻) */
             s_recon[n].boxId    = 0;                        /* 由上层调用者填写箱子 ID */
             s_recon[n].delivers = 0;                        /* 是否完成送达(稍后设置) */
+            s_recon[n].isBomb   = 0;                        /* 箱子步, 非炸弹 */
+            s_recon[n].detonates= 0;
             n++;
         }
         if (s_prev[s] == ST_START_MARK) break;              /* 回溯到初始推 */
@@ -648,7 +712,12 @@ uint8_t SBF_SolveAll(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
             s_work[x][y] = (grid[x][y] == GRID_OBSTACLE) ? GRID_OBSTACLE : GRID_EMPTY;
 
     uint16_t rlen = 0;
-    if (SBF_FindWalkPath(s_work, w, h, carPos, launchZone, plan->returnPath, &rlen)) {
+    /* 返回路径第一段优先延续最后一次推动方向(可与队列末推段合并, 省一次停顿) */
+    uint8_t retDir = (plan->pushCount > 0)
+                   ? (uint8_t)plan->push[plan->pushCount - 1].pushDir
+                   : SBF_DIR_ANY;
+    if (SBF_FindWalkPath(s_work, w, h, carPos, launchZone, retDir,
+                         plan->returnPath, &rlen)) {
         plan->returnLen = rlen;
         if (rlen > 0) plan->totalCarCost += (uint16_t)(rlen - 1);  /* 返回步数 = 路径格数 - 1 */
         plan->carEnd = launchZone;                                   /* 小车回到发车区 */
@@ -658,6 +727,335 @@ uint8_t SBF_SolveAll(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
     }
 
     plan->success = 1;
+    return 1;
+}
+
+/* ───────────────────────── 炸弹: 推动 + 引爆清墙 ─────────────────────────
+ *
+ * 炸弹被当作"可推物", 与箱子同款 (箱子位置, 小车所在侧) 状态做 Dijkstra(bomb_reach),
+ * 但目标不是目的地, 而是"把炸弹推进相邻的墙格引爆"。引爆点(被撞墙格) = 引爆中心,
+ * 以其为心的 (2*SBF_BOMB_RADIUS+1) 方形内的墙全部清空。
+ *
+ * SBF_SolveAllWithBomb 的策略: 比较"不炸墙基准"与"逐个引爆点炸墙后重解"两类方案,
+ * 取小车总行驶代价最小者 —— 既能在死局时炸墙救场, 也能在有解时炸墙抄近路。
+ * 一次最多动用 1 颗炸弹(其余炸弹按障碍处理)。
+ * ──────────────────────────────────────────────────────────────────────── */
+
+/** @brief 以 center 为心、半径 SBF_BOMB_RADIUS 的方形内, 把墙(GRID_OBSTACLE)清成空地 */
+static void clear_blast(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
+                        uint8_t w, uint8_t h, GridPos center)
+{
+    for (int dy = -SBF_BOMB_RADIUS; dy <= SBF_BOMB_RADIUS; dy++) {
+        for (int dx = -SBF_BOMB_RADIUS; dx <= SBF_BOMB_RADIUS; dx++) {
+            GridPos p = pos_make(center.x + dx, center.y + dy);
+            if (!SBF_IsValidPos(p, w, h)) continue;
+            if (grid[p.x][p.y] == GRID_OBSTACLE) grid[p.x][p.y] = GRID_EMPTY;
+        }
+    }
+}
+
+/* 炸弹移动 Dijkstra 结果(专用数组, 与单箱 SolvePush 的 s_dist 等分开,
+ * 可跨后续 SBF_SolveAll 调用存活, 供回溯炸弹推动链) */
+static int16_t s_bombDist[ST_N];
+static int16_t s_bombPrev[ST_N];
+static uint8_t s_bombPdir[ST_N];
+
+/* 每个"可引爆墙格"的最小推动代价 + 终态 + 撞墙方向(供枚举与回溯) */
+static int16_t s_detCost [GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
+static int16_t s_detState[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
+static uint8_t s_detDir  [GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
+
+/**
+ * @brief 在某终态(炸弹在 B, 小车在某侧)下, 枚举"把炸弹推进相邻墙格引爆"的候选, 松弛 s_det*
+ * @param stateCost 到达该终态的代价
+ * @param termState 终态索引(ST_START_MARK=炸弹起点未推动, 或有效状态索引)
+ * @param B         炸弹当前格
+ * @param moveGrid  炸弹移动障碍图(站位需在其上可站)
+ * @param wallGrid  真实墙参照(原图; 仅 GRID_OBSTACLE 才是可被引爆的墙)
+ * @note 调用前 s_walk 须为"从该终态小车位置、以 B 为额外障碍"的洪泛结果。
+ */
+static void bomb_try_detonate(int16_t stateCost, int termState, GridPos B,
+                              uint8_t moveGrid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
+                              uint8_t wallGrid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
+                              uint8_t w, uint8_t h)
+{
+    for (uint8_t d = 0; d < 4; d++) {
+        GridPos nb = pos_add(B, s_off[d]);          /* 撞向的墙格 = 引爆中心 */
+        GridPos st = pos_sub(B, s_off[d]);          /* 推动站位(炸弹反向相邻) */
+        if (!SBF_IsValidPos(nb, w, h)) continue;
+        if (wallGrid[nb.x][nb.y] != GRID_OBSTACLE) continue;   /* 只能撞真实墙 */
+        if (!cell_walkable(moveGrid, st, w, h)) continue;       /* 站位需可站 */
+        int16_t wd = s_walk[st.x][st.y];
+        if (wd < 0) continue;                                   /* 走不到站位 */
+        int16_t cost = (int16_t)(stateCost + wd + 1);
+        if (cost < s_detCost[nb.x][nb.y]) {
+            s_detCost [nb.x][nb.y] = cost;
+            s_detState[nb.x][nb.y] = (int16_t)termState;
+            s_detDir  [nb.x][nb.y] = d;
+        }
+    }
+}
+
+/**
+ * @brief 炸弹可达 + 引爆枚举: 在 moveGrid 上把炸弹当可推物做完整 Dijkstra(不提前终止),
+ *        同时为每个可引爆墙格记录最小推动代价(写入 s_bombDist/Prev/Pdir 与 s_det*)。
+ * @param moveGrid 炸弹移动障碍图(墙/箱子/其它炸弹=障碍; 活动炸弹自身格留空; 目的地=可走)
+ * @param wallGrid 真实墙参照(原图)
+ */
+static void bomb_reach(uint8_t moveGrid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
+                       uint8_t wallGrid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
+                       uint8_t w, uint8_t h,
+                       GridPos carStart, GridPos bomb)
+{
+    for (int i = 0; i < ST_N; i++) {
+        s_bombDist[i] = SBF_INF; s_bombPrev[i] = ST_NONE; s_bombPdir[i] = DIR_NONE; s_done[i] = 0;
+    }
+    for (uint8_t x = 0; x < w; x++)
+        for (uint8_t y = 0; y < h; y++)
+            s_detCost[x][y] = SBF_INF;
+
+    /* —— 初态: 炸弹在 bomb, 小车在 carStart, 把炸弹当障碍洪泛 —— */
+    walk_flood(moveGrid, w, h, carStart, bomb, 1);
+    bomb_try_detonate(0, ST_START_MARK, bomb, moveGrid, wallGrid, w, h);  /* 起点旁就有墙 → 直接引爆 */
+    for (uint8_t pd = 0; pd < 4; pd++) {
+        GridPos stand, nextBox;
+        if (!push_geom_ok(moveGrid, w, h, bomb, pd, &stand, &nextBox)) continue;
+        int16_t wd = s_walk[stand.x][stand.y];
+        if (wd < 0) continue;
+        int side = dir_opposite((Direction)pd);
+        int ns = state_idx(nextBox, side);
+        int16_t cost = (int16_t)(wd + 1);
+        if (cost < s_bombDist[ns]) {
+            s_bombDist[ns] = cost; s_bombPrev[ns] = ST_START_MARK; s_bombPdir[ns] = pd;
+        }
+    }
+
+    /* —— Dijkstra 主循环(全场, 不提前终止) —— */
+    for (;;) {
+        int best = ST_NONE; int16_t bd = SBF_INF;
+        for (int s = 0; s < ST_N; s++)
+            if (!s_done[s] && s_bombDist[s] < bd) { bd = s_bombDist[s]; best = s; }
+        if (best == ST_NONE) break;
+        s_done[best] = 1;
+
+        GridPos B = state_box(best);
+        int side = best & 3;
+        GridPos car = pos_add(B, s_off[side]);
+        walk_flood(moveGrid, w, h, car, B, 1);
+
+        bomb_try_detonate(s_bombDist[best], best, B, moveGrid, wallGrid, w, h);
+
+        for (uint8_t pd = 0; pd < 4; pd++) {
+            GridPos stand, nextBox;
+            if (!push_geom_ok(moveGrid, w, h, B, pd, &stand, &nextBox)) continue;
+            int16_t wd = s_walk[stand.x][stand.y];
+            if (wd < 0) continue;
+            int nside = dir_opposite((Direction)pd);
+            int ns = state_idx(nextBox, nside);
+            if (s_done[ns]) continue;
+            int16_t cost = (int16_t)(s_bombDist[best] + wd + 1);
+            if (cost < s_bombDist[ns]) {
+                s_bombDist[ns] = cost; s_bombPrev[ns] = (int16_t)best; s_bombPdir[ns] = pd;
+            }
+        }
+    }
+}
+
+/**
+ * @brief 回溯炸弹推动序列: 把炸弹从起点推到撞墙引爆 center(正序, 末步 detonates=1)
+ * @param center      引爆中心(被撞墙格); 须 s_detCost[center] < INF
+ * @param bombStart   炸弹起点
+ * @param[out] out    推动步序列(全 isBomb=1; 末步 detonates=1)
+ * @param[out] outCarAfter 引爆后小车位置(= 末步 boxFrom = 终态炸弹格 B)
+ * @return 推动步数(含引爆步); 0=该 center 不可引爆
+ * @note 使用 s_bombPrev/s_bombPdir/s_detState(均为专用数组), 不依赖 SolveAll 的共享数组。
+ */
+static uint16_t bomb_reconstruct(GridPos center, GridPos bombStart,
+                                 PushStep *out, GridPos *outCarAfter)
+{
+    if (s_detCost[center.x][center.y] >= SBF_INF) return 0;
+    int     termState = s_detState[center.x][center.y];
+    uint8_t detDir    = s_detDir  [center.x][center.y];
+    GridPos B = (termState == ST_START_MARK) ? bombStart : state_box(termState);
+
+    /* 普通推动链(termState → START), 逆序暂存 s_recon */
+    uint16_t n = 0;
+    if (termState != ST_START_MARK) {
+        int s = termState;
+        while (s != ST_NONE) {
+            uint8_t pd = s_bombPdir[s];
+            GridPos nb = state_box(s);
+            GridPos bf = pos_sub(nb, s_off[pd]);
+            if (n < SBF_MAX_PUSHES) {
+                s_recon[n].boxFrom   = bf;
+                s_recon[n].boxTo     = nb;
+                s_recon[n].pushDir   = (Direction)pd;
+                s_recon[n].carStand  = pos_sub(bf, s_off[pd]);
+                s_recon[n].boxId     = 0;
+                s_recon[n].delivers  = 0;
+                s_recon[n].isBomb    = 1;
+                s_recon[n].detonates = 0;
+                n++;
+            }
+            if (s_bombPrev[s] == ST_START_MARK) break;
+            s = s_bombPrev[s];
+        }
+    }
+
+    /* 反转为正序 */
+    uint16_t cnt = 0;
+    for (uint16_t i = 0; i < n; i++) out[cnt++] = s_recon[n - 1 - i];
+
+    /* 末步: 把炸弹 B 推进墙格 center 引爆 */
+    if (cnt < SBF_MAX_PUSHES) {
+        out[cnt].boxFrom   = B;
+        out[cnt].boxTo     = center;
+        out[cnt].pushDir   = (Direction)detDir;
+        out[cnt].carStand  = pos_sub(B, s_off[detDir]);
+        out[cnt].boxId     = 0;
+        out[cnt].delivers  = 0;
+        out[cnt].isBomb    = 1;
+        out[cnt].detonates = 1;
+        cnt++;
+    }
+    if (outCarAfter) *outCarAfter = B;
+    return cnt;
+}
+
+/* 炸弹方案装配用静态缓冲(不占任务栈) */
+static uint8_t    s_baseGrid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];     /* 炸弹→障碍 的基准图 */
+static uint8_t    s_bombMoveGrid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX]; /* 炸弹移动障碍图 */
+static uint8_t    s_modGrid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];      /* 炸墙后的箱子求解图 */
+static SokobanPlan s_subPlan;                                      /* 箱子子方案 */
+static PushStep   s_bestBombPush[SBF_MAX_PUSHES];                  /* 最优炸弹推动链 */
+
+uint8_t SBF_SolveAllWithBomb(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
+                             uint8_t w, uint8_t h,
+                             GridPos carStart, GridPos launchZone,
+                             SokobanPlan *plan)
+{
+    /* —— 收集炸弹位置 —— */
+    GridPos bombs[SBF_MAX_BOXES]; uint8_t nBomb = 0;
+    for (uint8_t x = 0; x < w; x++)
+        for (uint8_t y = 0; y < h; y++)
+            if (grid[x][y] == GRID_BOMB && nBomb < SBF_MAX_BOXES)
+                bombs[nBomb++] = pos_make(x, y);
+
+    /* baseGrid = 原图但所有炸弹→障碍(不炸墙基准 / 箱子求解都基于它) */
+    for (uint8_t x = 0; x < w; x++)
+        for (uint8_t y = 0; y < h; y++)
+            s_baseGrid[x][y] = (grid[x][y] == GRID_BOMB) ? GRID_OBSTACLE : grid[x][y];
+
+    /* —— 无炸弹 → 等价于 SBF_SolveAll —— */
+    if (nBomb == 0) {
+        uint8_t ok = SBF_SolveAll(s_baseGrid, w, h, carStart, launchZone, plan);
+        plan->bombUsed = 0;
+        plan->bombDetonatePos = pos_make(-1, -1);
+        return ok;
+    }
+
+    int32_t  bestTotal    = 0x7FFFFFFF;
+    int      bestKind     = -1;          /* -1=无解, 0=不炸墙, 1=用炸弹 */
+    uint8_t  bestBombIdx  = 0;
+    GridPos  bestCenter   = pos_make(-1, -1);
+    GridPos  bestCarAfter = carStart;
+    uint16_t bestBombCnt  = 0;
+
+    /* —— 方案0: 不炸墙基准 —— */
+    if (SBF_SolveAll(s_baseGrid, w, h, carStart, launchZone, &s_subPlan)) {
+        bestTotal = (int32_t)s_subPlan.totalCarCost;
+        bestKind  = 0;
+    }
+
+    /* —— 方案k: 逐颗炸弹枚举引爆点 —— */
+    for (uint8_t bi = 0; bi < nBomb; bi++) {
+        /* 炸弹移动图: baseGrid 上箱子也→障碍, 活动炸弹自身格留空 */
+        for (uint8_t x = 0; x < w; x++)
+            for (uint8_t y = 0; y < h; y++)
+                s_bombMoveGrid[x][y] = (s_baseGrid[x][y] == GRID_BOX)
+                                     ? GRID_OBSTACLE : s_baseGrid[x][y];
+        s_bombMoveGrid[bombs[bi].x][bombs[bi].y] = GRID_EMPTY;
+
+        bomb_reach(s_bombMoveGrid, grid, w, h, carStart, bombs[bi]);  /* 撞墙参照=原 grid(仅真实墙) */
+
+        /* 遍历所有可引爆墙格 */
+        for (uint8_t x = 0; x < w; x++) {
+            for (uint8_t y = 0; y < h; y++) {
+                if (s_detCost[x][y] >= SBF_INF) continue;
+                GridPos C        = pos_make(x, y);
+                int16_t pushCost = s_detCost[x][y];
+                uint8_t d        = s_detDir[x][y];
+                GridPos carAfter = pos_sub(C, s_off[d]);     /* = 终态炸弹格 B */
+
+                /* 炸墙后的箱子求解图: baseGrid 去掉本炸弹 + 清 C 的爆炸范围 */
+                for (uint8_t xx = 0; xx < w; xx++)
+                    for (uint8_t yy = 0; yy < h; yy++)
+                        s_modGrid[xx][yy] = s_baseGrid[xx][yy];
+                s_modGrid[bombs[bi].x][bombs[bi].y] = GRID_EMPTY;
+                clear_blast(s_modGrid, w, h, C);
+
+                if (!SBF_SolveAll(s_modGrid, w, h, carAfter, launchZone, &s_subPlan))
+                    continue;                                 /* 炸墙后仍无解, 弃 */
+
+                int32_t total = (int32_t)pushCost + (int32_t)s_subPlan.totalCarCost;
+                if (total < bestTotal) {
+                    bestTotal    = total;
+                    bestKind     = 1;
+                    bestBombIdx  = bi;
+                    bestCenter   = C;
+                    bestCarAfter = carAfter;
+                    /* 立即回溯炸弹推动链(此刻 s_bombPrev/s_det* 属于 bi, 有效) */
+                    bestBombCnt  = bomb_reconstruct(C, bombs[bi], s_bestBombPush, &carAfter);
+                }
+            }
+        }
+    }
+
+    /* —— 即便用炸弹也无解 —— */
+    if (bestKind == -1) {
+        plan->success = 0;
+        plan->bombUsed = 0;
+        plan->bombDetonatePos = pos_make(-1, -1);
+        return 0;
+    }
+
+    /* —— 不炸墙: 重算到输出 plan —— */
+    if (bestKind == 0) {
+        SBF_SolveAll(s_baseGrid, w, h, carStart, launchZone, plan);
+        plan->bombUsed = 0;
+        plan->bombDetonatePos = pos_make(-1, -1);
+        return 1;
+    }
+
+    /* —— 用炸弹: 重算箱子子方案(清墙后, 从 carAfter 出发)→ s_subPlan, 再拼接 —— */
+    for (uint8_t xx = 0; xx < w; xx++)
+        for (uint8_t yy = 0; yy < h; yy++)
+            s_modGrid[xx][yy] = s_baseGrid[xx][yy];
+    s_modGrid[bombs[bestBombIdx].x][bombs[bestBombIdx].y] = GRID_EMPTY;
+    clear_blast(s_modGrid, w, h, bestCenter);
+    SBF_SolveAll(s_modGrid, w, h, bestCarAfter, launchZone, &s_subPlan);
+
+    plan->success  = 1;
+    plan->boxCount = s_subPlan.boxCount;
+
+    uint16_t pc = 0;
+    for (uint16_t i = 0; i < bestBombCnt && pc < SBF_MAX_PUSHES; i++)
+        plan->push[pc++] = s_bestBombPush[i];               /* 炸弹推动链在前 */
+    for (uint16_t i = 0; i < s_subPlan.pushCount && pc < SBF_MAX_PUSHES; i++)
+        plan->push[pc++] = s_subPlan.push[i];               /* 箱子推动链在后 */
+    plan->pushCount = pc;
+
+    for (uint8_t i = 0; i < s_subPlan.boxCount; i++) {
+        plan->deliverOrder[i]  = s_subPlan.deliverOrder[i];
+        plan->deliverTarget[i] = s_subPlan.deliverTarget[i];
+    }
+    for (uint16_t i = 0; i < s_subPlan.returnLen && i < SBF_MAX_PATH; i++)
+        plan->returnPath[i] = s_subPlan.returnPath[i];
+    plan->returnLen        = s_subPlan.returnLen;
+    plan->carEnd           = s_subPlan.carEnd;
+    plan->totalCarCost     = (uint16_t)bestTotal;
+    plan->bombUsed         = 1;
+    plan->bombDetonatePos  = bestCenter;
     return 1;
 }
 
@@ -921,7 +1319,12 @@ uint8_t SBF_SolveLabeled(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
             s_work[x][y] = (grid[x][y] == GRID_OBSTACLE) ? GRID_OBSTACLE : GRID_EMPTY;
 
     uint16_t rlen = 0;
-    if (SBF_FindWalkPath(s_work, w, h, carPos, launchZone, plan->returnPath, &rlen)) {
+    /* 返回路径第一段优先延续最后一次推动方向(可与队列末推段合并, 省一次停顿) */
+    uint8_t retDir = (plan->pushCount > 0)
+                   ? (uint8_t)plan->push[plan->pushCount - 1].pushDir
+                   : SBF_DIR_ANY;
+    if (SBF_FindWalkPath(s_work, w, h, carPos, launchZone, retDir,
+                         plan->returnPath, &rlen)) {
         plan->returnLen = rlen;
         if (rlen > 0) plan->totalCarCost += (uint16_t)(rlen - 1);
         plan->carEnd = launchZone;

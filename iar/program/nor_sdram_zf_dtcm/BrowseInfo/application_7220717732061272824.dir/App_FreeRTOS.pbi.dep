@@ -1,8 +1,8 @@
-C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\nor_sdram_zf_dtcm\BrowseInfo\code_17896468042025673432.dir\PID.pbi: \
-  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\code\PID.c \
-  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\code\PID.h \
-  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\..\libraries\zf_common\zf_common_headfile.h \
-  C:\Program\ Files\IAR\ Systems\Embedded\ Workbench\ 9.2\arm\inc\c\stdio.h \
+C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\nor_sdram_zf_dtcm\BrowseInfo\application_7220717732061272824.dir\App_FreeRTOS.pbi: \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\application\App_FreeRTOS.c \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\application\App_FreeRTOS.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\FreeRTOS.h \
+  C:\Program\ Files\IAR\ Systems\Embedded\ Workbench\ 9.2\arm\inc\c\stddef.h \
   C:\Program\ Files\IAR\ Systems\Embedded\ Workbench\ 9.2\arm\inc\c\ycheck.h \
   C:\Program\ Files\IAR\ Systems\Embedded\ Workbench\ 9.2\arm\inc\c\yvals.h \
   C:\Program\ Files\IAR\ Systems\Embedded\ Workbench\ 9.2\arm\inc\c\DLib_Defaults.h \
@@ -10,6 +10,25 @@ C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\nor_sdram_zf_dtcm\BrowseInf
   C:\Program\ Files\IAR\ Systems\Embedded\ Workbench\ 9.2\arm\inc\c\DLib_Product.h \
   C:\Program\ Files\IAR\ Systems\Embedded\ Workbench\ 9.2\arm\inc\c\ysizet.h \
   C:\Program\ Files\IAR\ Systems\Embedded\ Workbench\ 9.2\arm\inc\c\stdint.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\FreeRTOSConfig.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\projdefs.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\portable.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\deprecated_definitions.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\portable\IAR\ARM_CM4F\portmacro.h \
+  C:\Program\ Files\IAR\ Systems\Embedded\ Workbench\ 9.2\arm\inc\c\aarch32\intrinsics.h \
+  C:\Program\ Files\IAR\ Systems\Embedded\ Workbench\ 9.2\arm\inc\c\aarch32\iccarm_builtin.h \
+  C:\Program\ Files\IAR\ Systems\Embedded\ Workbench\ 9.2\arm\inc\c\aarch32\iar_intrinsics_common.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\mpu_wrappers.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\task.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\list.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\queue.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\task.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\semphr.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\queue.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\libraries\freertos\include\timers.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\code\PWM.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\..\libraries\zf_common\zf_common_headfile.h \
+  C:\Program\ Files\IAR\ Systems\Embedded\ Workbench\ 9.2\arm\inc\c\stdio.h \
   C:\Program\ Files\IAR\ Systems\Embedded\ Workbench\ 9.2\arm\inc\c\string.h \
   C:\Program\ Files\IAR\ Systems\Embedded\ Workbench\ 9.2\arm\inc\c\DLib_Product_string.h \
   C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\..\libraries\sdk\drives\fsl_common.h \
@@ -17,14 +36,12 @@ C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\nor_sdram_zf_dtcm\BrowseInf
   C:\Program\ Files\IAR\ Systems\Embedded\ Workbench\ 9.2\arm\inc\c\stdbool.h \
   C:\Program\ Files\IAR\ Systems\Embedded\ Workbench\ 9.2\arm\inc\c\stdlib.h \
   C:\Program\ Files\IAR\ Systems\Embedded\ Workbench\ 9.2\arm\inc\c\DLib_Product_stdlib.h \
-  C:\Program\ Files\IAR\ Systems\Embedded\ Workbench\ 9.2\arm\inc\c\stddef.h \
   C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\..\libraries\sdk\deceive\fsl_device_registers.h \
   C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\..\libraries\sdk\deceive\MIMXRT1064.h \
   C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\..\libraries\sdk\CMSIS\Include\core_cm7.h \
   C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\..\libraries\sdk\CMSIS\Include\cmsis_version.h \
   C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\..\libraries\sdk\CMSIS\Include\cmsis_compiler.h \
   C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\..\libraries\sdk\CMSIS\Include\cmsis_iccarm.h \
-  C:\Program\ Files\IAR\ Systems\Embedded\ Workbench\ 9.2\arm\inc\c\aarch32\iccarm_builtin.h \
   C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\..\libraries\sdk\CMSIS\Include\mpu_armv7.h \
   C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\..\libraries\sdk\deceive\system_MIMXRT1064.h \
   C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\..\libraries\sdk\deceive\MIMXRT1064_features.h \
@@ -124,10 +141,14 @@ C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\nor_sdram_zf_dtcm\BrowseInf
   C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\..\libraries\components\sdmmc\common\fsl_sdmmc_spec.h \
   C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\..\libraries\components\sdmmc\sdmmc_config.h \
   C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\..\libraries\sdk\board\clock_config.h \
-  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\code\Fuzzy_Pid.h \
-  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\code\Speed_PID.h \
-  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\code\UART.h \
-  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\code\Encoder.h \
-  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\code\Motor.h \
-  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\code\PWM.h \
-  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\code\IMU660RB.h
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\code\Speed_PID.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\code\UART.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\code\Fuzzy_Pid.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\code\IMU660RB.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\code\PID.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\code\Fuzzy_Pid.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\code\Speed_PID.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\code\Motor.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\Algorithm_Processor\SBF_Car_Interface.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\Algorithm_Processor\SBF.h \
+  C:\Users\Lly\Desktop\Crazy-Car\Crazy-Car\iar\program\..\..\code\wifi.h

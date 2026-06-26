@@ -62,10 +62,11 @@ typedef struct {
     int32_t    deadbandPulses;      /**< 到位死区脉冲数（默认 40，与 Fuzzy_PID 对齐）    */
     uint16_t pushTimeoutMs;       /**< 单步推动超时 ms（0=无限）                       */
     uint8_t  logLevel;            /**< 日志级别: 0=静默 1=关键 2=详细                 */
+    uint8_t  bombEnabled;         /**< 炸弹功能开关: 1=地图含炸弹时启用炸墙规划 0=炸弹按普通障碍 */
 } SBF_Config;
 
 /** @brief 默认配置 */
-#define SBF_CONFIG_DEFAULT  { 2349, 5, 40, 30000, 1 }
+#define SBF_CONFIG_DEFAULT  { 2600, 5, 40, 30000, 1, 1 }
 
 /* ═══════════════════════════════════════════════════════════════
  *  第二节: 状态 & 错误码
@@ -154,6 +155,13 @@ void SBF_SetConfig(const SBF_Config *cfg);
 
 /** @brief 获取当前配置副本 */
 SBF_Config SBF_GetConfig(void);
+
+/**
+ * @brief 炸弹功能开关
+ * @param on 1=启用(地图含炸弹时走 SBF_SolveAllWithBomb 炸墙规划) / 0=关闭(炸弹当普通障碍)
+ * @note  等价于设置 SBF_Config.bombEnabled, 但无需整体重设配置。
+ */
+void SBF_SetBombEnabled(uint8_t on);
 
 /* ═══════════════════════════════════════════════════════════════
  *  第五节: 运动控制接口（Motor_Task 侧）
@@ -299,5 +307,14 @@ void SBF_Demo_Test(void);
  * 依赖 SBF_SolveAll 自动计算最优推动序列。
  */
 void SBF_Demo_SimplePush(void);
+
+/**
+ * @brief 炸弹 Demo: 用炸弹炸墙打通箱子路径
+ *
+ * 一面墙把箱子到目的地的唯一通路封死(不炸墙=死局)。地图放 1 颗炸弹,
+ * 小车先把炸弹推进墙里引爆(清 3×3), 再把箱子推到目的地, 最后返回发车区。
+ * 验证: 自动检测炸弹 → SBF_SolveAllWithBomb → 推炸弹/清墙/推箱子连续执行。
+ */
+void SBF_Demo_Bomb(void);
 
 #endif /* SBF_CAR_INTERFACE_H */

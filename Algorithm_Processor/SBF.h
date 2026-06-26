@@ -79,6 +79,15 @@
 #define GRID_OBSTACLE     1   /**< 墙/障碍，不可通行 */
 #define GRID_BOX          2   /**< 箱子 */
 #define GRID_TARGET       3   /**< 目的地(可通行的汇; 箱子压上即送达) */
+#define GRID_BOMB         4   /**< 炸弹: 可像箱子一样被推动; 推进相邻墙格即引爆 */
+
+/* ── 炸弹 ─────────────────────────────────────────────────────────────── */
+/**
+ * 炸弹规则: 小车像推箱子一样推动炸弹, 把炸弹推"到墙壁的位置"(炸弹与墙重合)即引爆,
+ * 以被撞墙格为中心、半径 SBF_BOMB_RADIUS 的方形范围内所有墙(GRID_OBSTACLE)清成空地。
+ * 用途: ① 箱子死局时炸墙救场使其可解; ② 有解时若炸墙能缩短总行驶也主动用。
+ */
+#define SBF_BOMB_RADIUS   1   /**< 引爆清墙半径(中心 ±1 → 3×3) */
 
 /* ── 规模上限 ─────────────────────────────────────────────────────────── */
 #define SBF_MAX_BOXES    24   /**< 一张图最多箱子数 */
@@ -121,12 +130,14 @@ typedef enum {
  * @brief 一次推动动作(供执行层逐条执行)
  */
 typedef struct {
-    GridPos   boxFrom;   /**< 推动前箱子位置 */
-    GridPos   boxTo;     /**< 推动后箱子位置 */
+    GridPos   boxFrom;   /**< 推动前箱子/炸弹位置 */
+    GridPos   boxTo;     /**< 推动后箱子/炸弹位置(炸弹引爆步: 即被撞墙格=引爆中心) */
     Direction pushDir;   /**< 箱子被推向的方向 = 该推动步小车的移动方向(车头朝向) */
     GridPos   carStand;  /**< 推动前小车应站立的格子(箱子的推动反方向相邻格) */
     uint8_t   boxId;     /**< 该步属于第几个箱子(地图扫描序号) */
     uint8_t   delivers;  /**< 1=此步把箱子压上目的地, 完成送达(箱子与目的地随后消失) */
+    uint8_t   isBomb;    /**< 1=此步推动的是炸弹而非箱子 */
+    uint8_t   detonates; /**< 1=此炸弹步推完即引爆(引爆中心=boxTo, 清除其 3×3 范围内的墙) */
 } PushStep;
 
 /**
@@ -143,6 +154,8 @@ typedef struct {
     uint16_t returnLen;                      /**< 返回路径格数; 0=无法返回 */
     GridPos  carEnd;                         /**< 全部完成后小车最终位置 */
     uint16_t totalCarCost;                   /**< 小车总行驶格数(行走+推动+返回) */
+    uint8_t  bombUsed;                       /**< 1=本方案动用了炸弹炸墙(SBF_SolveAllWithBomb 输出) */
+    GridPos  bombDetonatePos;                /**< bombUsed=1 时的引爆中心(被撞墙格); 否则 {-1,-1} */
 } SokobanPlan;
 
 /* ───────────────────────── 关卡类型 / 识别接口 ───────────────────────── */
@@ -198,6 +211,8 @@ uint8_t SBF_SetObstacle(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX], GridPos p
 uint8_t SBF_SetTarget  (uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX], GridPos p);
 /** @brief 放置箱子 */
 uint8_t SBF_SetBox     (uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX], GridPos p);
+/** @brief 放置炸弹(可被推动; 推进相邻墙格即引爆清墙) */
+uint8_t SBF_SetBomb    (uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX], GridPos p);
 /** @brief 清为空地 */
 uint8_t SBF_ClearCell  (uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX], GridPos p);
 
@@ -253,6 +268,30 @@ uint8_t SBF_SolveAll(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
                      uint8_t w, uint8_t h,
                      GridPos carStart, GridPos launchZone,
                      SokobanPlan *plan);
+
+/**
+ * @brief 含炸弹主入口: 在 SBF_SolveAll 之上自动决定是否炸墙(可行性 + 最短路)
+ *
+ * grid 中 GRID_BOMB 标记炸弹。算法:
+ *   ① 不炸墙基准: 把所有炸弹当障碍, 跑 SBF_SolveAll 得代价 C0(若有解);
+ *   ② 用炸弹: 对每颗炸弹枚举所有"可推到并撞墙引爆"的引爆点, 炸出 3×3 空地后
+ *      重跑 SBF_SolveAll, 代价 = 推炸弹代价 + 箱子方案代价;
+ *   ③ 在①与②全部候选中取总代价最小者。①无解时只在②的可行候选里选。
+ * 一次规划最多动用 1 颗炸弹(其余炸弹按障碍处理)。
+ *
+ * 地图不含炸弹时, 行为与 SBF_SolveAll 完全一致。
+ *
+ * @param grid       输入地图(含 GRID_OBSTACLE / GRID_BOX / GRID_TARGET / GRID_BOMB)
+ * @param w,h        地图宽高
+ * @param carStart   小车初始格
+ * @param launchZone 发车区(完成后返回的目标格)
+ * @param[out] plan  输出方案(含 bombUsed / bombDetonatePos; push[] 前段为炸弹推动步)
+ * @return 1=成功, 0=即便用炸弹也无解(死局)
+ */
+uint8_t SBF_SolveAllWithBomb(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
+                             uint8_t w, uint8_t h,
+                             GridPos carStart, GridPos launchZone,
+                             SokobanPlan *plan);
 
 /**
  * @brief 关卡二主入口: 带标志, 把每个箱子推到"同标志的目的地", 再返回发车区
@@ -359,15 +398,25 @@ uint8_t SBF_SolvePush(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
                       PushStep *outPush, uint16_t *outCount,
                       GridPos *outCarEnd, GridPos *outTarget, int16_t *outCost);
 
+/** @brief SBF_FindWalkPath 的 startDir 取值: 无方向偏好 */
+#define SBF_DIR_ANY  0xFFu
+
 /**
- * @brief 小车自由行走最短路 (BFS)。GRID_OBSTACLE 不可通行，其余可通行。
+ * @brief 小车自由行走最短路, 等长路径中转弯最少。GRID_OBSTACLE 不可通行，其余可通行。
+ *
+ * (位置,方向) 状态 Dijkstra: 主代价=步数、次代价=转弯数 → 路径格数仍是
+ * 最短(与旧 BFS 一致), 但在等长路径中选转弯最少的一条(L 形优于之字形),
+ * 压缩后段数最少 → 小车段间停稳次数最少。
+ *
+ * @param      startDir 起点运动方向偏好(0~3=Direction): 第一段与之同向不计
+ *                      转弯, 使路径尽量延续小车当前运动方向; SBF_DIR_ANY=无偏好
  * @param[out] path    路径(含起点与终点)
  * @param[out] pathLen 路径格数
  * @return 1=找到，0=不可达
  */
 uint8_t SBF_FindWalkPath(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
                          uint8_t w, uint8_t h,
-                         GridPos start, GridPos target,
+                         GridPos start, GridPos target, uint8_t startDir,
                          GridPos *path, uint16_t *pathLen);
 
 #endif /* SBF_H */
