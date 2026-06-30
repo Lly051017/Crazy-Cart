@@ -33,7 +33,19 @@
 #include "IMU660RB.h"
 #include "Motor.h"
 #include "SBF_Car_Interface.h"
+#include "Vision_Map.h"
+#include "UART.h"
 #include "wifi.h"
+
+/* ─────────────────────────────────────────────────────────────────────────
+ *  推箱子输入源开关 (方案 A: 视觉开环联动)
+ *    USE_VISION_INPUT  1 = 等 OpenART 发来视觉地图帧, 转 SBF 后执行 (实战)
+ *                      0 = 跑硬编码 SBF_Demo_* (台架自测)
+ *    SOKOBAN_WAIT_WIFI 1 = 执行前阻塞等 WiFi+TCP 就绪(日志走 WiFi)
+ *                      0 = 不连 WiFi 直接执行(日志走默认 printf 调试串口), 比赛现场用
+ * ───────────────────────────────────────────────────────────────────────── */
+#define USE_VISION_INPUT   1
+#define SOKOBAN_WAIT_WIFI  0   /* 0=不连 WiFi 直接执行, 诊断日志走 printf → UART1(B12,115200) */
 
 #define START_TASK_PRIORITY 1
 #define START_TASK_STACK_SIZE 128
@@ -110,7 +122,10 @@ void Start_Task(void *param)
 
     xTaskCreate(Motor_Task, "Motor_Task", Motor_Task_STACK_SIZE, NULL, Motor_Task_PRIORITY, &Motor_Task_Handle);
     xTaskCreate(Speed_Task, "Speed_Task", Speed_Task_STACK_SIZE, NULL, Speed_Task_PRIORITY, &Speed_Task_Handle);
-    xTaskCreate(Wifi_Task, "Wifi_Task", Wifi_Task_STACK_SIZE, NULL, Wifi_Task_PRIORITY, &Wifi_Task_Handle);
+    /* 已放弃 WiFi 调试, 日志改走 UART1 printf: 不创建 Wifi_Task,
+     * 避免它在 UART1 上刷 WiFi 重试日志, 也不再 SBF_SetLogCallback(wifi)。
+     * 如需恢复 WiFi 上报, 取消下行注释并把 SOKOBAN_WAIT_WIFI 改回 1。 */
+    // xTaskCreate(Wifi_Task, "Wifi_Task", Wifi_Task_STACK_SIZE, NULL, Wifi_Task_PRIORITY, &Wifi_Task_Handle);
     xTaskCreate(Sokoban_Task, "Sokoban", Sokoban_Task_STACK_SIZE, NULL, Sokoban_Task_PRIORITY, &Sokoban_Task_Handle);
 
     taskEXIT_CRITICAL();
@@ -308,19 +323,62 @@ void Wifi_Task(void *param)
  */
 void Sokoban_Task(void *param)
 {
+#if SOKOBAN_WAIT_WIFI
     /* 阻塞等待 WiFi+TCP 连接就绪: Wifi_Task 连接成功后才会 give 此信号量。
      * 在连接建立前, 本任务不执行任何推箱子动作, 保证全过程日志可经 WiFi 上报。 */
     xSemaphoreTake(Wifi_Ready_Sem, portMAX_DELAY);
+#endif
 
     /* 等待系统稳定 (3s) */
     // vTaskDelay(pdMS_TO_TICKS(3000));
 
-    /* ── 选择 Demo（五选一）── */
+#if USE_VISION_INPUT
+    /* ── 方案 A: 视觉开环联动 ──
+     *   ① 等 OpenART 经 UART4 发来一帧合法地图 (Vision_Map 解析 + 回 ACK)
+     *   ② 转成 SBF 网格 + carStart, 调 SBF_ExecutePushSequence 开环执行
+     *   返回发车区 launchZone 暂取 carStart (推完原路返回起点)。 */
+    Vision_Map_Init();
+
+    /* 诊断: 每 ~500ms 经调试串口(UART1 printf)打印 UART4 已收字节数, 用于判断
+     * "车端到底有没有收到 OpenART 的数据"。收不到字节 → 查接线/共地/波特率;
+     * 收到字节但 frame_count 一直 0 → 帧格式/校验问题。联调通过后可删。 */
+    {
+        uint32_t tick = 0;
+        while (!Vision_Map_Ready())
+        {
+            Vision_Map_Poll();
+            if (++tick % 50 == 0)
+            {
+                printf("[Vision] waiting... uart4_rx=%lu bytes, frames=%lu\r\n",
+                            (unsigned long)uart4_get_rx_count(),
+                            (unsigned long)Vision_Map_Get()->frame_count);
+            }
+            vTaskDelay(pdMS_TO_TICKS(10));
+        }
+    }
+
+    {
+        Vision_Map_t *vm = Vision_Map_Get();
+        GridPos launchZone = vm->carStart;
+
+        printf("[Vision] MAP OK: %dx%d, carStart=(%d,%d), heading=%d\r\n",
+                    (int)vm->cols, (int)vm->rows,
+                    (int)vm->carStart.x, (int)vm->carStart.y, (int)vm->heading);
+
+        SBF_SetBombEnabled(1);   /* 地图若含炸弹则启用炸墙规划; 无炸弹不受影响 */
+
+        SBF_Error_t err = SBF_ExecutePushSequence(vm->grid, vm->cols, vm->rows,
+                                                  vm->carStart, launchZone);
+        printf("[Vision] SBF_ExecutePushSequence -> err=%d (0=OK)\r\n", (int)err);
+    }
+#else
+    /* ── 台架自测: 硬编码 Demo (五选一) ── */
     SBF_Demo_SimplePush();    /* 简易推箱子: 1箱→1目的地（推荐首选测试） */
     // SBF_Demo_Test();       /* 运动控制测试: 正方形路径 + 掉头往返 */
     // SBF_Demo_Run_Level1(); /* 关卡一: 3箱→3目的地 直接配对 */
     // SBF_Demo_Run_Level2(); /* 关卡二: 标志配对推箱子 */
-    SBF_Demo_Bomb();       /* 炸弹炸墙: 推炸弹清墙打通死局再推箱子 */
+    // SBF_Demo_Bomb();       /* 炸弹炸墙: 推炸弹清墙打通死局再推箱子 */
+#endif
 
     /* 任务完成，自行删除 */
     vTaskDelete(NULL);

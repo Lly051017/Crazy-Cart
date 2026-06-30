@@ -32,7 +32,7 @@ uint32 fifo4_rx_index;                        // 缓冲区中有效数据长度
 void uart4_init(void)
 {
     fifo_init(&uart4_fifo, FIFO_DATA_8BIT, uart4_rx_buffer, UART4_RX_BUF_SIZE); // 初始化FIFO挂载缓冲区
-    uart_init(UART_4, 9600, UART4_TX_C16, UART4_RX_C17);                         // 配置UART4: 9600bps, TX=C16, RX=C17
+    uart_init(UART_4, 115200, UART4_TX_C16, UART4_RX_C17);                       // 配置UART4: 115200bps(对齐OpenART视觉), TX=C16, RX=C17
     uart_rx_interrupt(UART_4, 1);                                                 // 开启UART4接收中断
     interrupt_set_priority(LPUART4_IRQn, 2);                                      // 设置中断优先级
 }
@@ -53,11 +53,8 @@ void uart4_rx_interrupt_handler(void)
         fifo_write_buffer(&uart4_fifo, &data, 1); // 将接收字节写入FIFO
     }
 
-    if (data == '\n')
-    {
-        // 收到完整行, 可在此触发数据处理
-        uart4_echo_data();
-    }
+    /* 注意: 原 `if(data=='\n') uart4_echo_data();` 回显已删除。
+     * 视觉地图帧是二进制(含 0x0A=\n), 回显会破帧且占用发送; 由 Vision_Map 轮询取帧。 */
 }
 
 /**
@@ -96,6 +93,18 @@ uint16 uart4_get_rx_data(uint8 *buffer, uint16 len)
 uint32 uart4_get_rx_count(void)
 {
     return fifo_used(&uart4_fifo);
+}
+
+/**
+ * @brief  从UART4接收FIFO中取出 1 字节 (供视觉帧逐字节状态机使用)
+ */
+uint8 uart4_read_byte(uint8 *out)
+{
+    if (fifo_used(&uart4_fifo) == 0)
+    {
+        return 0;
+    }
+    return (fifo_read_element(&uart4_fifo, out, FIFO_READ_AND_CLEAN) == FIFO_SUCCESS) ? 1 : 0;
 }
 
 /*-------------------- UART4 发送 --------------------*/

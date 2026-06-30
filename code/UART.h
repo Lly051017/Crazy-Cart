@@ -15,7 +15,7 @@
  * 硬件引脚: TX = C16, RX = C17, 波特率 = 9600
  *============================================================================*/
 
-#define UART4_RX_BUF_SIZE 128
+#define UART4_RX_BUF_SIZE 256   /* 视觉地图帧最长 ~200B, FIFO 由 128 增到 256 防溢出 */
 
 /*-------------------- UART4 初始化 --------------------*/
 
@@ -46,6 +46,13 @@ uint16 uart4_get_rx_data(uint8 *buffer, uint16 len);
  * @return FIFO中未读数据的字节数
  */
 uint32 uart4_get_rx_count(void);
+
+/**
+ * @brief  从UART4接收FIFO中取出 1 字节 (供视觉帧逐字节状态机使用)
+ * @param  out  存放取出字节的指针
+ * @return 1=取到一个字节 / 0=FIFO 为空
+ */
+uint8 uart4_read_byte(uint8 *out);
 
 /*-------------------- UART4 发送 --------------------*/
 

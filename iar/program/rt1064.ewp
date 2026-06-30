@@ -1217,6 +1217,12 @@
             <name>$PROJ_DIR$\..\..\code\UART.h</name>
         </file>
         <file>
+            <name>$PROJ_DIR$\..\..\code\Vision_Map.c</name>
+        </file>
+        <file>
+            <name>$PROJ_DIR$\..\..\code\Vision_Map.h</name>
+        </file>
+        <file>
             <name>$PROJ_DIR$\..\..\code\wifi.c</name>
         </file>
         <file>
