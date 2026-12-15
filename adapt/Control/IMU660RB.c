@@ -45,6 +45,7 @@
  */
 
 #include "IMU660RB.h"
+#include "wifi.h"            /* debug_config.h (DEBUG_PRINTF) */
 #include "zf_device_imu660rb.h"
 #include "Fuzzy_Pid.h"
 #include "PID.h"
@@ -353,10 +354,10 @@ void Init_IMU660RB(void)
     uint8 ret = imu660rb_init();
     if (ret) {
         /* 初始化失败: 通常为 SPI 通信超时 (WHO_AM_I 寄存器读取失败) */
-        printf("[IMU] Init FAILED - check SPI wiring and power\n");
+        DEBUG_PRINTF("[IMU] Init FAILED - check SPI wiring and power\n");
         return;
     }
-    printf("[IMU] Init OK\n");
+    DEBUG_PRINTF("[IMU] Init OK\n");
 
     /* ② 等待陀螺仪上电稳定 */
     system_delay_ms(200);
@@ -372,7 +373,7 @@ void Init_IMU660RB(void)
         system_delay_ms(10);                                       /* 10ms 间隔采样 */
     }
     g_gyro_z_offset /= CALIB_SAMPLES;                              /* 取平均 = 零偏 */
-    printf("[IMU] Gyro Z offset: %.3f dps\n", g_gyro_z_offset);
+    DEBUG_PRINTF("[IMU] Gyro Z offset: %.3f dps\n", g_gyro_z_offset);
 
     /* ④ 航向角归零 */
     g_heading = 0.0f;
@@ -389,7 +390,7 @@ void Init_IMU660RB(void)
     /* ⑥ 航向锁定状态初始化为未锁定 */
     g_heading_locked = 0;
     g_omega_pwm = 0.0f;
-    printf("[IMU] Ready\n");
+    DEBUG_PRINTF("[IMU] Ready\n");
 }
 
 /**

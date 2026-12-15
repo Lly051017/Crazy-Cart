@@ -20,6 +20,11 @@
  *    [chk]                                 异或校验: rows 起到最后一个 move 字节
  *    [0x0D][0x0A]                          可选帧尾(按校验定帧, 解析时自动忽略)
  *
+ *  step7 实时位姿帧:
+ *    [0xA5][0x5A][seq][x_hi][x_lo][y_hi][y_lo][heading][quality][chk][0x0D][0x0A]
+ *    x/y 为无符号 Q8 网格坐标(1格=256, 格中心=col/row+0.5格),
+ *    chk 为 seq 到 quality 的逐字节异或。合法位姿会立即送入 SBF 闭环控制器。
+ *
  *  摄像头类型码 → SBF 单元格类型:
  *    0 路面/空地 → GRID_EMPTY(0)
  *    1 墙体      → GRID_OBSTACLE(1)
@@ -47,6 +52,17 @@ typedef struct {
     uint32  frame_count;                                /**< 累计收到的合法帧数            */
 } Vision_Map_t;
 
+/** @brief step7 实时视觉位姿（Q8 网格坐标） */
+typedef struct {
+    uint8   valid;          /**< 1=至少收到过一帧合法位姿                     */
+    uint8   seq;            /**< OpenART 发送序号                             */
+    uint16  x_q8;           /**< x=列方向连续坐标, 1格=256                    */
+    uint16  y_q8;           /**< y=行方向连续坐标, 1格=256                    */
+    uint8   heading;        /**< 0上1右2下3左 / 0xFF未知                      */
+    uint8   quality;        /**< 0..255; step7 双色车标完整检测时为255        */
+    uint32  frame_count;    /**< 累计收到的合法位姿帧数                       */
+} Vision_Pose_t;
+
 /**
  * @brief  初始化视觉地图模块 (清状态机与缓存)
  * @note   UART4 本身由 main 的 uart4_init() 配置, 此处不重复初始化串口
@@ -69,5 +85,8 @@ uint8 Vision_Map_Ready(void);
  * @brief  获取解析结果 (可写, 便于直接把 grid 传给 SBF_ExecutePushSequence)
  */
 Vision_Map_t *Vision_Map_Get(void);
+
+/** @brief 获取最新实时视觉位姿（只读使用） */
+Vision_Pose_t *Vision_Pose_Get(void);
 
 #endif /* VISION_MAP_H */

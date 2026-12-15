@@ -32,15 +32,12 @@
 #include "App_FreeRTOS.h"
 #include "task.h"
 
-/**
- * @def     WIFI_DEBUG_ENABLE
- * @brief   调试打印总开关 (控制 wifi_printf)
- * @note    1: 开启调试打印, wifi_printf 正常通过 WiFi (TCP) 输出
- *          0: 关闭调试打印, wifi_printf 编译为空操作 (不发送数据, 不占用运行时间)
- *          仅影响 wifi_printf 调试输出; wifi_send_string / wifi_send_floats
- *          等数据发送函数不受此开关控制。
+/*
+ * 调试打印开关已迁移至 debug_config.h:
+ *   修改 DEBUG_MODE 即可选择 串口 / WiFi / 关闭 三种模式
+ *   wifi_printf 始终编译有效, 由调用方的 DEBUG_PRINTF 宏控制路由
  */
-#define WIFI_DEBUG_ENABLE       1
+#include "debug_config.h"
 
 // 须在 libraries\zf_device\zf_device_wifi_uart.h 修改 IP 地址和端口号为上位机的 IP 地址和监听端口号
 /*------------------------------------------------------------------------------------------------------------------
@@ -115,16 +112,8 @@ uint8 wifi_module_init(void)
      */
     while(wifi_uart_init(WIFI_SSID, WIFI_PASSWORD, WIFI_UART_STATION))
     {
-        printf("\r\n[WiFi] 初始化失败, 正在重试...");
         vTaskDelay(pdMS_TO_TICKS(500));
     }
-
-    /* 第3步: 打印模块信息 (通过 Debug 串口输出) */
-    printf("\r\n[WiFi] ==================== 模块信息 ====================");
-    printf("\r\n[WiFi] 固件版本 : %s", wifi_uart_information.wifi_uart_version);   // 例如 "2.2.0.0"
-    printf("\r\n[WiFi] MAC 地址 : %s", wifi_uart_information.wifi_uart_mac);       // 例如 "AA:BB:CC:DD:EE:FF"
-    printf("\r\n[WiFi] IP  地址 : %s", wifi_uart_information.wifi_uart_local_ip);  // 例如 "192.168.43.50"
-    printf("\r\n[WiFi] ====================================================");
 
     /* 第4步: 如果未开启自动连接 (WIFI_UART_AUTO_CONNECT == 0), 则手动建立 TCP Client 连接 */
     /*
@@ -140,15 +129,15 @@ uint8 wifi_module_init(void)
             WIFI_UART_TARGET_PORT,              // 上位机(TCP Server)的监听端口  (在 zf_device_wifi_uart.h 中配置)
             WIFI_UART_SERIANET))                // 使用透传模式, 数据直接通过 UART 收发, 无需 AT 封装
         {
-            printf("\r\n[WiFi] TCP 连接 Server 失败, 正在重试...");
-            printf("\r\n[WiFi]   Server IP   = %s", WIFI_UART_TARGET_IP);
-            printf("\r\n[WiFi]   Server 端口 = %s", WIFI_UART_TARGET_PORT);
-            printf("\r\n[WiFi]   请确认上位机 TCP Server 已启动并监听!");
             vTaskDelay(pdMS_TO_TICKS(500));
         }
     }
 
-    printf("\r\n[WiFi] 初始化完成, WiFi 和 TCP 连接均已建立!\r\n");
+    /* WiFi+TCP 连接成功，输出通道由 DEBUG_MODE 控制 */
+    DEBUG_PRINTF("[WiFi] connected: fw=%s ip=%s server=%s:%s\r\n",
+                wifi_uart_information.wifi_uart_version,
+                wifi_uart_information.wifi_uart_local_ip,
+                WIFI_UART_TARGET_IP, WIFI_UART_TARGET_PORT);
 
     /* 第5步: 清空接收帧结构体 */
     memset(&wifi_rx_frame, 0, sizeof(wifi_rx_frame));
@@ -453,7 +442,6 @@ uint8 wifi_send_floats(const float *data, uint8 count)
  */
 uint8 wifi_printf(const char *fmt, ...)
 {
-#if WIFI_DEBUG_ENABLE
     char    buf[WIFI_RX_BUF_SIZE];
     va_list args;
     int     len;
@@ -476,31 +464,6 @@ uint8 wifi_printf(const char *fmt, ...)
      * 避免 UART 透传发送的耗时阻塞调用任务。 */
     wifi_log_enqueue(buf);
     return 0;
-#else
-    /* WIFI_DEBUG_ENABLE == 0: 调试打印关闭, 直接返回, 不产生任何输出 */
-    (void)fmt;
-    return 0;
-#endif
-}
-
-/**
- * @brief   WiFi 日志回调 (适配 SBF_SetLogCallback 的 void(*)(const char*) 签名)
- *
- * @details 注册到 SBF 日志系统后, SBF_Car_Interface 里所有 Log() 输出
- *          会自动通过 WiFi 发出, 而不再走串口 printf。
- *
- * @param   msg     [in] 已格式化好的日志字符串
- *
- * @code
- *          // 在 WiFi 连接建立后注册:
- *          SBF_SetLogCallback(wifi_log_callback);
- * @endcode
- */
-void wifi_log_callback(const char *msg)
-{
-    /* 只投递到日志队列(非阻塞), 真正的 WiFi 发送由 Wifi_Task 完成,
-     * 这样 SBF Log() 即便在推箱子/电机任务中触发也不会阻塞它们。 */
-    wifi_log_enqueue(msg);
 }
 
 /*------------------------------------------------------------------------------------------------------------------

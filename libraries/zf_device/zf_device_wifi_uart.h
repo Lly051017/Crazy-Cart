@@ -68,7 +68,12 @@
 #if     (WIFI_UART_AUTO_CONNECT > 3)
 #error "WIFI_UART_AUTO_CONNECT ��ֵֻ��Ϊ [0,1,2,3]"
 #else
-#define WIFI_UART_TARGET_IP     "172.20.10.2"                                // ����Ŀ��� IP
+/* 常用电脑地址:
+ *   435 Windows 移动热点: 192.168.137.1（当前启用）
+ *   电脑接入 lly 的 WLAN: 10.47.178.108（小车连接 lly 时使用） */
+#define WIFI_PC_IP_HOTSPOT_435  "192.168.137.1"
+#define WIFI_PC_IP_WLAN_LLY     "10.47.178.108"
+#define WIFI_UART_TARGET_IP     WIFI_PC_IP_HOTSPOT_435
 #define WIFI_UART_TARGET_PORT   "8086"                                          // ����Ŀ��Ķ˿�
 #define WIFI_UART_LOCAL_PORT    "5555"                                          // �����˿�
 #endif

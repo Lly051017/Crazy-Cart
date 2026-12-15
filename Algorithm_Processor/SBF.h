@@ -155,7 +155,9 @@ typedef struct {
     GridPos  carEnd;                         /**< 全部完成后小车最终位置 */
     uint16_t totalCarCost;                   /**< 小车总行驶格数(行走+推动+返回) */
     uint8_t  bombUsed;                       /**< 1=本方案动用了炸弹炸墙(SBF_SolveAllWithBomb 输出) */
-    GridPos  bombDetonatePos;                /**< bombUsed=1 时的引爆中心(被撞墙格); 否则 {-1,-1} */
+    GridPos  bombDetonatePos;                /**< 兼容字段: 第一颗炸弹的引爆中心; 未使用时 {-1,-1} */
+    uint8_t  bombCount;                      /**< 本方案实际引爆的炸弹数量 */
+    GridPos  bombDetonatePositions[SBF_MAX_BOXES]; /**< 按执行顺序排列的全部引爆中心 */
 } SokobanPlan;
 
 /* ───────────────────────── 关卡类型 / 识别接口 ───────────────────────── */
@@ -274,10 +276,10 @@ uint8_t SBF_SolveAll(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
  *
  * grid 中 GRID_BOMB 标记炸弹。算法:
  *   ① 不炸墙基准: 把所有炸弹当障碍, 跑 SBF_SolveAll 得代价 C0(若有解);
- *   ② 用炸弹: 对每颗炸弹枚举所有"可推到并撞墙引爆"的引爆点, 炸出 3×3 空地后
- *      重跑 SBF_SolveAll, 代价 = 推炸弹代价 + 箱子方案代价;
- *   ③ 在①与②全部候选中取总代价最小者。①无解时只在②的可行候选里选。
- * 一次规划最多动用 1 颗炸弹(其余炸弹按障碍处理)。
+ *   ② 多炸弹搜索: 每次从剩余炸弹中任选一颗, 枚举所有可达引爆点, 更新墙体、
+ *      小车位置和剩余炸弹后继续搜索; 每个中间状态都尝试直接完成箱子任务;
+ *   ③ 用分支限界比较所有可行的炸弹子集、引爆顺序和引爆点, 取总行驶代价最小者。
+ * 未使用的炸弹始终作为障碍; 已引爆炸弹从地图移除。炸弹动作全部排在箱子动作之前。
  *
  * 地图不含炸弹时, 行为与 SBF_SolveAll 完全一致。
  *
@@ -285,7 +287,7 @@ uint8_t SBF_SolveAll(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
  * @param w,h        地图宽高
  * @param carStart   小车初始格
  * @param launchZone 发车区(完成后返回的目标格)
- * @param[out] plan  输出方案(含 bombUsed / bombDetonatePos; push[] 前段为炸弹推动步)
+ * @param[out] plan  输出方案(bombCount/Positions 给出完整引爆顺序; push[] 前段为炸弹推动步)
  * @return 1=成功, 0=即便用炸弹也无解(死局)
  */
 uint8_t SBF_SolveAllWithBomb(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],

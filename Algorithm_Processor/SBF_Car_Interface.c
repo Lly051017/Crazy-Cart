@@ -13,6 +13,7 @@
 #include "Fuzzy_Pid.h"
 #include "IMU660RB.h"
 #include "Motor.h"
+#include "wifi.h"            /* wifi_printf + transitively debug_config.h (DEBUG_PRINTF) */
 #include "FreeRTOS.h"
 #include "task.h"
 #include "zf_common_headfile.h"
@@ -41,6 +42,32 @@ static const int8_t s_mecanumSign[4][4] = {
     /* DIR_RIGHT */ { 1, -1, -1,  1}
 };
 
+/**
+ * @brief 栅格方向 → 机体方向 换算表: s_gridToBody[车头朝向][栅格方向]
+ *
+ * s_mecanumSign 描述的是"机体系"四个平移基元(前/后/左/右平移)。
+ * 只有当物理车头 = 网格上方(DIR_UP)时, 栅格方向才与机体方向恒等。
+ * 车头被 Turn_180 / Face_Target 转到其它方向后, 必须先把"栅格方向"
+ * 换算成"机体方向"再查 s_mecanumSign, 否则命令与实际运动镜像/旋转
+ * (旧 bug: 掉头后 WiFi 打印左移、实际右移的根因)。
+ *
+ * 推导基准: 车头UP 时 机体左平移 = 栅格LEFT。
+ */
+static const Direction s_gridToBody[4][4] = {
+    /* 栅格方向:      UP         DOWN       LEFT       RIGHT   */
+    /* 车头UP    */ { DIR_UP,    DIR_DOWN,  DIR_LEFT,  DIR_RIGHT },
+    /* 车头DOWN  */ { DIR_DOWN,  DIR_UP,    DIR_RIGHT, DIR_LEFT  },
+    /* 车头LEFT  */ { DIR_RIGHT, DIR_LEFT,  DIR_UP,    DIR_DOWN  },
+    /* 车头RIGHT */ { DIR_LEFT,  DIR_RIGHT, DIR_DOWN,  DIR_UP    },
+};
+
+/** @brief 栅格方向 → 机体方向(按当前物理车头 nose 换算) */
+static Direction GridDirToBodyDir(Direction gridDir, Direction nose)
+{
+    if (gridDir > DIR_RIGHT || nose > DIR_RIGHT) return gridDir;
+    return s_gridToBody[nose][gridDir];
+}
+
 void SBF_SetConfig(const SBF_Config *cfg)
 {
     if (cfg != NULL) {
@@ -57,11 +84,12 @@ void SBF_SetBombEnabled(uint8_t on) { g_config.bombEnabled = on ? 1u : 0u; }
 
 /* ================================================================
  *  SECTION B: 日志系统
+ *
+ *  日志输出由 debug_config.h 的 DEBUG_MODE 宏控制:
+ *    DEBUG_MODE_SERIAL → 串口 printf
+ *    DEBUG_MODE_WIFI   → WiFi TCP
+ *    DEBUG_MODE_OFF    → 关闭
  * ================================================================ */
-
-static SBF_LogFn s_logFn = NULL;
-
-void SBF_SetLogCallback(SBF_LogFn fn) { s_logFn = fn; }
 
 static void Log(uint8_t level, const char *fmt, ...)
 {
@@ -71,8 +99,7 @@ static void Log(uint8_t level, const char *fmt, ...)
     va_start(args, fmt);
     vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
-    if (s_logFn) s_logFn(buf);
-    else         printf("%s", buf);
+    DEBUG_PRINTF("%s", buf);
 }
 
 /* ================================================================
@@ -87,7 +114,9 @@ static SokobanPlan     s_plan;
 static uint8_t         s_planCached     = 0;
 static uint8_t         s_runtimeGrid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX];
 static GridPos         s_carPos;
-static Direction       s_currentHeading = DIR_UP;
+static Direction       s_currentHeading = DIR_UP;   /* 物理车头朝向: 仅 Turn_180/Face_Target 改变,
+                                                     * 平移(含后退/侧移)不改变 —— 航向锁定底盘 */
+static uint8_t         s_lastMoveDir    = SBF_DIR_ANY; /* 最近一次移动方向: 仅作 BFS 直行偏好, 非车头 */
 static uint8_t         s_gridW = GRID_WIDTH_MAX;
 static uint8_t         s_gridH = GRID_HEIGHT_MAX;
 
@@ -107,8 +136,31 @@ static SBF_MotionSegment s_motionQueue[SBF_MAX_SEGMENTS];   /* 运动段数据 *
 static uint16_t s_motionCount          = 0;   /* 队列总段数 */
 static uint16_t s_motionIndex          = 0;   /* 当前执行到的段索引 */
 static int32_t  s_segmentDelta[SBF_MAX_SEGMENTS][4];        /* 每段四轮相对位移(每段停车清零后从0计) */
-static uint8_t  s_segmentNeedTurn[SBF_MAX_SEGMENTS];        /* 每段执行前是否需要180°掉头 */
+static int16_t  s_segmentStartXQ8[SBF_MAX_SEGMENTS];         /* 路径段起点中心, Q8网格坐标 */
+static int16_t  s_segmentStartYQ8[SBF_MAX_SEGMENTS];
 static uint8_t  s_queueActive          = 0;   /* 1=队列自动推进 / 0=单段模式 */
+
+/* ── step7 视觉闭环 ──
+ * 只修正当前路径段的横向误差；纵向仍由编码器位置环完成。
+ * 这样视觉不会改变 SBF 的路径拓扑，也不会因帧抖动跳过/倒退队列。 */
+#define SBF_VISION_MIN_QUALITY       200u  /* 仅接受 step7 双色车标完整检测 */
+#define SBF_VISION_DEADBAND_Q8        20   /* 0.078格内不修正 */
+#define SBF_VISION_MAX_ERROR_Q8      141   /* 超过0.55格视为误检/跳变 */
+#define SBF_VISION_MAX_CORR_Q8        90   /* 单段横向目标最多修正0.35格 */
+#define SBF_VISION_ALONG_MARGIN_Q8   192   /* 允许位姿超出段端点0.75格 */
+#define SBF_VISION_TIMEOUT_TICKS     pdMS_TO_TICKS(350)
+
+extern Fuzzy_PD_Controller pd_L1, pd_L2, pd_R1, pd_R2;
+
+static volatile int16_t    s_visionPoseXQ8 = 0;
+static volatile int16_t    s_visionPoseYQ8 = 0;
+static volatile uint8_t    s_visionPoseHeading = 0xFF;
+static volatile uint8_t    s_visionPoseQuality = 0;
+static volatile TickType_t s_visionPoseTick = 0;
+static volatile uint32_t   s_visionPoseSeq = 0;
+static uint32_t            s_visionLastPoseSeq = 0;
+static int16_t             s_visionFilteredErrorQ8 = 0;
+static SBF_VisionStatus    s_visionStatus;
 
 /* ================================================================
  *  SECTION D: 网格管理
@@ -289,9 +341,12 @@ static void UpdateCarPos(Direction dir, uint8_t cells)
  * 直接调用已验证的 Car_Forward/Backward/Left/Right 接口，
  * 内部走 Mecanum_Move → Cascade_PID_Set_Target 位置串级闭环。
  *
- * 映射（车头 = DIR_RIGHT）:
- *   DIR_RIGHT → Car_Forward    DIR_LEFT → Car_Backward
- *   DIR_UP    → Car_Left       DIR_DOWN  → Car_Right
+ * 参数 dir 为【栅格方向】; 先按当前物理车头 s_currentHeading 换算成
+ * 【机体方向】再选平移基元, 车头任意朝向下运动都正确:
+ *   机体UP → Car_Forward   机体DOWN → Car_Backward
+ *   机体LEFT → Car_Left    机体RIGHT → Car_Right
+ * (默认发车车头=网格UP 时即恒等映射, 与 s_mecanumSign / 设计文档一致;
+ *  旧版此处硬编码车头=RIGHT, 与队列模式的车头=UP 约定矛盾, 已修正)
  */
 static void GridMove_Start(Direction dir, uint8_t cells)
 {
@@ -300,11 +355,11 @@ static void GridMove_Start(Direction dir, uint8_t cells)
 
     Cascade_PID_Clear_Position(0xFF);
 
-    switch (dir) {
-        case DIR_RIGHT: Car_Forward(dist);  break;
-        case DIR_LEFT:  Car_Backward(dist); break;
-        case DIR_UP:    Car_Left(dist);     break;
-        case DIR_DOWN:  Car_Right(dist);    break;
+    switch (GridDirToBodyDir(dir, s_currentHeading)) {
+        case DIR_UP:    Car_Forward(dist);  break;
+        case DIR_DOWN:  Car_Backward(dist); break;
+        case DIR_LEFT:  Car_Left(dist);     break;
+        case DIR_RIGHT: Car_Right(dist);    break;
         default: return;
     }
 
@@ -315,6 +370,209 @@ static void GridMove_Start(Direction dir, uint8_t cells)
 }
 
 /* ── 队列模式（连续执行）── */
+
+static int16_t Vision_ClampQ8(int16_t v, int16_t a, int16_t b)
+{
+    int16_t lo = (a < b) ? a : b;
+    int16_t hi = (a > b) ? a : b;
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static int16_t Vision_AbsQ8(int16_t v)
+{
+    return (v < 0) ? (int16_t)-v : v;
+}
+
+/** 直接微调外环目标，不重置模糊PD/速度PID历史。 */
+static void Vision_ApplyCorrectionPulses(uint16_t segmentIndex, int32_t corrPulses)
+{
+    const SBF_MotionSegment *seg = &s_motionQueue[segmentIndex];
+    Direction correctionDir = (seg->dir == DIR_UP || seg->dir == DIR_DOWN)
+                            ? DIR_RIGHT : DIR_DOWN;
+    /* 修正方向是栅格系的, 与运动段一样须换算到机体系再查 s_mecanumSign */
+    Direction corrBody = GridDirToBodyDir(correctionDir, s_currentHeading);
+
+    pd_L1.target_position = s_segmentDelta[segmentIndex][0] +
+                            (int32_t)s_mecanumSign[corrBody][0] * corrPulses;
+    pd_L2.target_position = s_segmentDelta[segmentIndex][1] +
+                            (int32_t)s_mecanumSign[corrBody][1] * corrPulses;
+    pd_R1.target_position = s_segmentDelta[segmentIndex][2] +
+                            (int32_t)s_mecanumSign[corrBody][2] * corrPulses;
+    pd_R2.target_position = s_segmentDelta[segmentIndex][3] +
+                            (int32_t)s_mecanumSign[corrBody][3] * corrPulses;
+}
+
+static void Vision_ResetSegmentCorrection(void)
+{
+    s_visionFilteredErrorQ8 = 0;
+    s_visionLastPoseSeq = s_visionPoseSeq;
+    s_visionStatus.crossTrackErrorQ8 = 0;
+    s_visionStatus.correctionPulses = 0;
+    s_visionStatus.poseValid = 0;
+}
+
+static void Vision_ResetRunStatus(void)
+{
+    uint8_t enabled = s_visionStatus.enabled;
+    s_visionStatus.enabled = enabled;
+    s_visionStatus.poseValid = 0;
+    s_visionStatus.poseCount = 0;
+    s_visionStatus.appliedCount = 0;
+    s_visionStatus.rejectedCount = 0;
+    s_visionStatus.measuredXQ8 = 0;
+    s_visionStatus.measuredYQ8 = 0;
+    s_visionStatus.pathXQ8 = 0;
+    s_visionStatus.pathYQ8 = 0;
+    s_visionStatus.crossTrackErrorQ8 = 0;
+    s_visionStatus.correctionPulses = 0;
+    s_visionFilteredErrorQ8 = 0;
+    s_visionLastPoseSeq = s_visionPoseSeq;
+}
+
+static void Vision_ClearAppliedCorrection(void)
+{
+    s_visionFilteredErrorQ8 = 0;
+    s_visionStatus.correctionPulses = 0;
+    if (s_queueActive && s_motionIndex < s_motionCount)
+        Vision_ApplyCorrectionPulses(s_motionIndex, 0);
+}
+
+void SBF_VisionClosedLoop_Enable(uint8_t on)
+{
+    s_visionStatus.enabled = on ? 1u : 0u;
+    if (!on) Vision_ResetSegmentCorrection();
+}
+
+void SBF_VisionPose_Update(int16_t x_q8, int16_t y_q8,
+                           uint8_t heading, uint8_t quality)
+{
+    /* 发布顺序: 先写数据，最后递增序号；Motor_Task 以序号做一致性快照。 */
+    s_visionPoseXQ8 = x_q8;
+    s_visionPoseYQ8 = y_q8;
+    s_visionPoseHeading = heading;
+    s_visionPoseQuality = quality;
+    s_visionPoseTick = xTaskGetTickCount();
+    s_visionPoseSeq++;
+    s_visionStatus.poseCount++;
+}
+
+SBF_VisionStatus SBF_VisionClosedLoop_GetStatus(void)
+{
+    return s_visionStatus;
+}
+
+/**
+ * 将视觉位置投影到当前 SBF 路径段，只取垂直于路径的横向误差。
+ * 合法误差经低通后换算成编码器脉冲，叠加到当前段四轮目标。
+ */
+static void Vision_ClosedLoopUpdate(void)
+{
+    uint32_t seq1, seq2;
+    int16_t xQ8, yQ8;
+    uint8_t quality;
+    TickType_t poseTick;
+
+    if (!s_visionStatus.enabled || !s_queueActive ||
+        s_motionIndex >= s_motionCount || IMU660RB_Is_Rotating())
+        return;
+
+    seq1 = s_visionPoseSeq;
+    if (seq1 == s_visionLastPoseSeq)
+    {
+        /* 视觉断流后撤销旧校正，编码器仍继续完成原 SBF 路径段。 */
+        if (s_visionStatus.correctionPulses != 0 &&
+            (TickType_t)(xTaskGetTickCount() - s_visionPoseTick) > SBF_VISION_TIMEOUT_TICKS)
+        {
+            s_visionStatus.poseValid = 0;
+            Vision_ClearAppliedCorrection();
+        }
+        return;
+    }
+
+    /* 若视觉任务恰在写下一帧，重读直到序号稳定。 */
+    do {
+        seq1 = s_visionPoseSeq;
+        xQ8 = s_visionPoseXQ8;
+        yQ8 = s_visionPoseYQ8;
+        quality = s_visionPoseQuality;
+        poseTick = s_visionPoseTick;
+        seq2 = s_visionPoseSeq;
+    } while (seq1 != seq2);
+    s_visionLastPoseSeq = seq1;
+
+    s_visionStatus.measuredXQ8 = xQ8;
+    s_visionStatus.measuredYQ8 = yQ8;
+
+    if (quality < SBF_VISION_MIN_QUALITY ||
+        (TickType_t)(xTaskGetTickCount() - poseTick) > SBF_VISION_TIMEOUT_TICKS)
+    {
+        s_visionStatus.poseValid = 0;
+        s_visionStatus.rejectedCount++;
+        Vision_ClearAppliedCorrection();
+        return;
+    }
+
+    {
+        const SBF_MotionSegment *seg = &s_motionQueue[s_motionIndex];
+        int16_t startX = s_segmentStartXQ8[s_motionIndex];
+        int16_t startY = s_segmentStartYQ8[s_motionIndex];
+        int16_t endX = (int16_t)(startX +
+            (int16_t)SBF_DirOffset[seg->dir].x * (int16_t)seg->cells * 256);
+        int16_t endY = (int16_t)(startY +
+            (int16_t)SBF_DirOffset[seg->dir].y * (int16_t)seg->cells * 256);
+        int16_t errorQ8;
+        int16_t along, alongLo, alongHi;
+
+        if (seg->dir == DIR_UP || seg->dir == DIR_DOWN)
+        {
+            s_visionStatus.pathXQ8 = startX;
+            s_visionStatus.pathYQ8 = Vision_ClampQ8(yQ8, startY, endY);
+            errorQ8 = (int16_t)(startX - xQ8);  /* 正值 => 应向右修正 */
+            along = yQ8;
+            alongLo = (startY < endY) ? startY : endY;
+            alongHi = (startY > endY) ? startY : endY;
+        }
+        else
+        {
+            s_visionStatus.pathXQ8 = Vision_ClampQ8(xQ8, startX, endX);
+            s_visionStatus.pathYQ8 = startY;
+            errorQ8 = (int16_t)(startY - yQ8);  /* 正值 => 应向下修正 */
+            along = xQ8;
+            alongLo = (startX < endX) ? startX : endX;
+            alongHi = (startX > endX) ? startX : endX;
+        }
+
+        s_visionStatus.crossTrackErrorQ8 = errorQ8;
+
+        /* 位姿不在当前段附近或横向跳变过大：拒绝，不追逐误检。 */
+        if (along < (int16_t)(alongLo - SBF_VISION_ALONG_MARGIN_Q8) ||
+            along > (int16_t)(alongHi + SBF_VISION_ALONG_MARGIN_Q8) ||
+            Vision_AbsQ8(errorQ8) > SBF_VISION_MAX_ERROR_Q8)
+        {
+            s_visionStatus.poseValid = 0;
+            s_visionStatus.rejectedCount++;
+            Vision_ClearAppliedCorrection();
+            return;
+        }
+
+        s_visionStatus.poseValid = 1;
+        if (Vision_AbsQ8(errorQ8) <= SBF_VISION_DEADBAND_Q8)
+            errorQ8 = 0;
+        if (errorQ8 > SBF_VISION_MAX_CORR_Q8) errorQ8 = SBF_VISION_MAX_CORR_Q8;
+        if (errorQ8 < -SBF_VISION_MAX_CORR_Q8) errorQ8 = -SBF_VISION_MAX_CORR_Q8;
+
+        /* 一阶低通: 新值占1/4，抑制像素噪声造成的目标抖动。 */
+        s_visionFilteredErrorQ8 = (int16_t)(
+            ((int32_t)s_visionFilteredErrorQ8 * 3 + errorQ8) / 4);
+        s_visionStatus.correctionPulses =
+            ((int32_t)s_visionFilteredErrorQ8 * g_config.gridCellPulses) / 256;
+        Vision_ApplyCorrectionPulses(s_motionIndex,
+                                     s_visionStatus.correctionPulses);
+        s_visionStatus.appliedCount++;
+    }
+}
 
 /**
  * @brief 预计算运动队列 — 将每段转为四轮相对位移目标
@@ -334,7 +592,8 @@ static void GridMove_Start(Direction dir, uint8_t cells)
  *
  * @param segments     压缩后的运动段序列
  * @param count        段数
- * @param startHeading 初始车头朝向
+ * @param startHeading 队列启动时的物理车头朝向(整队位移按它换算到机体系;
+ *                     队列执行期间不再旋转, 传 s_currentHeading 即可)
  */
 static void MotionQueue_Build(const SBF_MotionSegment *segments, uint16_t count,
                               Direction startHeading)
@@ -344,20 +603,34 @@ static void MotionQueue_Build(const SBF_MotionSegment *segments, uint16_t count,
     for (uint16_t i = 0; i < count; i++)
         s_motionQueue[i] = segments[i];
 
-    Direction heading = startHeading;
+    /* ── 段间不再自动掉头 ──
+     * 本底盘是"O型麦轮 + 航向锁定": 平移不改变车头, 任意栅格方向都能
+     * 直接用四个平移基元走(反向段=后退), 根本无需原地旋转。
+     * 旧逻辑用"假想车头 = 上一段运动方向"判定掉头, 有两个致命错误:
+     *   ① 假想车头与物理车头脱节(平移并不会转车头), 使得"送达后原路
+     *      退出"(下一段与推动方向相反)被误判为需要掉头 —— 即 map4
+     *      推完第 3 箱后突然旋转 180° 的来源;
+     *   ② 掉头后 s_segmentDelta 仍按"车头=UP"的栅格系查表, 机体系
+     *      翻转导致后续所有平移镜像(打印左移/实际右移), 且触发掉头的
+     *      那一段本身也走反。
+     * 现在: 位移按【队列启动时的物理车头 startHeading】换算到机体系
+     * 一次(队列执行期间车头不再变化, 故整队共用同一换算)。 */
+    Direction nose = (startHeading <= DIR_RIGHT) ? startHeading : DIR_UP;
+    GridPos simPos = s_carPos;
 
     for (uint16_t i = 0; i < count; i++) {
-        Direction dir = segments[i].dir;
+        Direction dir  = segments[i].dir;
+        Direction body = GridDirToBodyDir(dir, nose);
         int32_t dist = (int32_t)segments[i].cells * g_config.gridCellPulses;
 
-        /* 如果下一段方向与当前车头相反 → 需要原地 180° 掉头 */
-        s_segmentNeedTurn[i] = (dir == SBF_GetReverseDir(heading)) ? 1 : 0;
-
-        /* 本段四轮相对位移: s_mecanumSign[dir][wheel] * 距离 (不累加) */
+        /* 本段四轮相对位移: s_mecanumSign[机体方向][wheel] * 距离 (不累加) */
         for (uint8_t w = 0; w < 4; w++)
-            s_segmentDelta[i][w] = (int32_t)s_mecanumSign[dir][w] * dist;
+            s_segmentDelta[i][w] = (int32_t)s_mecanumSign[body][w] * dist;
 
-        heading = dir;  /* 更新当前车头朝向 */
+        s_segmentStartXQ8[i] = (int16_t)((int16_t)simPos.x * 256 + 128);
+        s_segmentStartYQ8[i] = (int16_t)((int16_t)simPos.y * 256 + 128);
+        simPos.x += SBF_DirOffset[dir].x * (int8_t)segments[i].cells;
+        simPos.y += SBF_DirOffset[dir].y * (int8_t)segments[i].cells;
     }
     Log(1, "[SBF] 运动队列已构建: %d 段\r\n", count);
 }
@@ -374,6 +647,7 @@ static void MotionQueue_Begin(void)
     s_motionIndex = 0;
     s_queueActive = 1;
     s_moveState   = SBF_MOVE_RUNNING;
+    Vision_ResetSegmentCorrection();
     Log(1, "[SBF] 运动队列开始: 段 1/%d dir=%s\r\n",
         s_motionCount, SBF_HeadingName(s_motionQueue[0].dir));
 }
@@ -453,6 +727,9 @@ static uint8_t SegmentReached(uint8_t allNear)
  */
 void SBF_GridMove_Update(void)
 {
+    /* 视觉反馈先更新本段四轮位置目标，再做本周期到位判定。 */
+    Vision_ClosedLoopUpdate();
+
     /* ⓪ 到位附近冻结航向修正:
      * 四轮误差都进停稳容差时, omega 若继续微调四轮会反复打断停稳
      * 计数(单段耗时 2s~13s 不定的根因)。冻结让位置环安静收敛;
@@ -477,11 +754,11 @@ void SBF_GridMove_Update(void)
         return;
     }
 
-    /* ④ 队列模式 → 更新逻辑坐标 + 车头朝向 */
+    /* ④ 队列模式 → 更新逻辑坐标 + 最近移动方向(平移不改变物理车头) */
     {
         const SBF_MotionSegment *seg = &s_motionQueue[s_motionIndex];
         UpdateCarPos(seg->dir, seg->cells);
-        s_currentHeading = seg->dir;
+        s_lastMoveDir = (uint8_t)seg->dir;
     }
     Log(2, "[SBF] 段 %d/%d 完成\r\n", s_motionIndex + 1, s_motionCount);
 
@@ -497,23 +774,12 @@ void SBF_GridMove_Update(void)
         return;
     }
 
-    /* ⑥ 掉头检查: 如果下一段方向与当前车头相反 → 原地 180° 旋转 */
-    if (s_segmentNeedTurn[next]) {
-        Log(2, "[SBF] 段间掉头 180°\r\n");
-        Heading_Suppress(0);   /* 显式解冻(旋转分支本就绕过抑制, 此为双保险) */
-        Cascade_PID_Clear_Position(0xFF);
-        Heading_Rotate(180.0f);
-        while (IMU660RB_Is_Rotating()) {
-            Heading_Update();
-            Cascade_PID_Calculate(0xFF);
-            Cascade_PID_Drive_All_Motor();
-            vTaskDelay(pdMS_TO_TICKS(5));
-        }
-        s_currentHeading = SBF_GetReverseDir(s_currentHeading);
-        /* 掉头后的清零并入下方 ⑦ 统一处理 */
-    }
+    /* (原⑥"段间掉头"已删除: 航向锁定麦轮底盘反向段直接后退即可,
+     *  掉头既无必要, 又会翻转机体系使后续平移全部镜像 —— 见
+     *  MotionQueue_Build 注释。另: 原实现还在 Motor_Task 的 10ms
+     *  闭环里嵌套 while+vTaskDelay 阻塞旋转, 一并移除。) */
 
-    /* ⑦ 停车清零编码器 + 设本段相对目标（每段从当前位置零点出发） */
+    /* ⑥ 停车清零编码器 + 设本段相对目标（每段从当前位置零点出发） */
     Cascade_PID_Clear_Position(0xFF);
     Cascade_PID_Set_Target(CASCADE_CH_L1, s_segmentDelta[next][0]);
     Cascade_PID_Set_Target(CASCADE_CH_L2, s_segmentDelta[next][1]);
@@ -521,6 +787,7 @@ void SBF_GridMove_Update(void)
     Cascade_PID_Set_Target(CASCADE_CH_R2, s_segmentDelta[next][3]);
 
     s_motionIndex = next;
+    Vision_ResetSegmentCorrection();
     Log(2, "[SBF] 推进到段 %d/%d\r\n", next + 1, s_motionCount);
 }
 
@@ -678,7 +945,7 @@ static uint8_t WalkTo(GridPos target)
 
     uint16_t pathLen = 0;
     if (!SBF_FindWalkPath(walkGrid, s_gridW, s_gridH,
-                          s_carPos, target, (uint8_t)s_currentHeading,
+                          s_carPos, target, s_lastMoveDir,
                           s_walkPath, &pathLen)) {
         Log(1, "[SBF] WalkTo 失败: 无路径\r\n");
         return 0;
@@ -691,11 +958,11 @@ static uint8_t WalkTo(GridPos target)
         if (s_abortFlag) return 0;
         Direction dir   = s_segments[i].dir;
         uint8_t   cells = s_segments[i].cells;
-        if (dir == SBF_GetReverseDir(s_currentHeading)) Turn_180();
+        /* 不掉头: 反向段由 GridMove_Start 按物理车头换算成后退/平移 */
         GridMove_Start(dir, cells);
         GridMove_Wait();
         UpdateCarPos(dir, cells);
-        s_currentHeading = dir;
+        s_lastMoveDir = (uint8_t)dir;
     }
     Log(2, "[SBF] WalkTo 到达 (%d,%d)\r\n", s_carPos.x, s_carPos.y);
     return 1;
@@ -710,8 +977,7 @@ static void ExecuteSinglePush(const PushStep *ps)
         ps->boxFrom.x, ps->boxFrom.y, ps->boxId,
         SBF_HeadingName(ps->pushDir), ps->delivers ? " [送达!]" : "");
 
-    if (ps->pushDir == SBF_GetReverseDir(s_currentHeading)) Turn_180();
-
+    /* 不掉头: 反向推动 = 直接后退推, 航向保持锁定 */
     GridMove_Start(ps->pushDir, 1);
     GridMove_Wait();
     s_carPos = ps->boxFrom;
@@ -721,7 +987,7 @@ static void ExecuteSinglePush(const PushStep *ps)
     else
         RuntimeGrid_MoveBox(ps->boxFrom, ps->boxTo);
 
-    s_currentHeading = ps->pushDir;
+    s_lastMoveDir = (uint8_t)ps->pushDir;
 }
 
 /**
@@ -763,6 +1029,54 @@ static uint16_t AppendPathToQueue(const GridPos *path, uint16_t len,
  *  SECTION H: 规划缓存
  * ================================================================ */
 
+/** 打印规划输入摘要；失败时可附带逐行网格，便于区分视觉漏识别与真正死局。 */
+static void PlanLogInput(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
+                         uint8_t w, uint8_t h, GridPos carStart,
+                         uint8_t dumpGrid)
+{
+    uint16_t walls = 0, boxes = 0, targets = 0, bombs = 0;
+    for (uint8_t y = 0; y < h; y++) {
+        for (uint8_t x = 0; x < w; x++) {
+            switch (grid[x][y]) {
+                case GRID_OBSTACLE: walls++;   break;
+                case GRID_BOX:      boxes++;   break;
+                case GRID_TARGET:   targets++; break;
+                case GRID_BOMB:     bombs++;   break;
+                default:                       break;
+            }
+        }
+    }
+
+    Log(1, "[SBF] 规划输入: 墙=%u 箱=%u 目标=%u 炸弹=%u 车=(%d,%d)\r\n",
+        walls, boxes, targets, bombs, carStart.x, carStart.y);
+    if (boxes != targets)
+        Log(1, "[SBF] 警告: 箱子/目标数量不一致 (%u/%u)\r\n", boxes, targets);
+    if (!SBF_IsValidPos(carStart, w, h) ||
+        grid[carStart.x][carStart.y] == GRID_OBSTACLE)
+        Log(1, "[SBF] 警告: 小车起点非法或落在墙上\r\n");
+
+    if (dumpGrid) {
+        Log(1, "[SBF] 失败地图图例: #墙 B箱 T目标 X炸弹 C车 .空地\r\n");
+        for (uint8_t y = 0; y < h; y++) {
+            char row[GRID_WIDTH_MAX + 1];
+            for (uint8_t x = 0; x < w; x++) {
+                char c = '.';
+                switch (grid[x][y]) {
+                    case GRID_OBSTACLE: c = '#'; break;
+                    case GRID_BOX:      c = 'B'; break;
+                    case GRID_TARGET:   c = 'T'; break;
+                    case GRID_BOMB:     c = 'X'; break;
+                    default:                     break;
+                }
+                if (carStart.x == (int8_t)x && carStart.y == (int8_t)y) c = 'C';
+                row[x] = c;
+            }
+            row[w] = '\0';
+            Log(1, "[SBF] map[%02u]=%s\r\n", y, row);
+        }
+    }
+}
+
 /**
  * @brief 规划派发: 含炸弹且开关开 → SBF_SolveAllWithBomb(炸墙规划); 否则正常求解
  *
@@ -774,6 +1088,7 @@ static uint8_t PlanDispatch(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
                             GridPos carStart, GridPos launchZone)
 {
     uint8_t hasBomb = 0;
+    PlanLogInput(grid, w, h, carStart, 0);
     for (uint8_t x = 0; x < w && !hasBomb; x++)
         for (uint8_t y = 0; y < h; y++)
             if (grid[x][y] == GRID_BOMB) { hasBomb = 1; break; }
@@ -810,6 +1125,7 @@ uint8_t SBF_CalcPushSequence(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX],
         Log(1, "[SBF] 规划完成: %d 箱, %d 步推动\r\n",
             s_plan.boxCount, s_plan.pushCount);
     } else {
+        PlanLogInput(grid, w, h, carStart, 1);
         Log(1, "[SBF] 规划失败: 死局\r\n");
     }
     s_phase = s_planCached ? SBF_PHASE_DONE : SBF_PHASE_ERROR;
@@ -1007,6 +1323,7 @@ SBF_Error_t SBF_ExecutePushSequence(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX
     s_abortFlag = 0;
     s_gridW = w;
     s_gridH = h;
+    Vision_ResetRunStatus();
 
     Log(1, "[SBF] ===== 推箱子执行开始 =====\r\n");
     Log(1, "[SBF] 网格: %dx%d, 1格=%ld脉冲\r\n",
@@ -1015,7 +1332,10 @@ SBF_Error_t SBF_ExecutePushSequence(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX
     /* ── ① 初始化运行时状态 ── */
     RuntimeGrid_Init(grid);
     s_carPos          = carStart;
-    s_currentHeading  = DIR_UP;
+    /* s_currentHeading(物理车头)只由 Turn_180/Face_Target 维护, 此处不得
+     * 强行写 DIR_UP —— 否则关卡二识别转头后逻辑与物理脱节。默认发车
+     * 姿态本就是 DIR_UP(静态初值)。 */
+    s_lastMoveDir     = SBF_DIR_ANY;
     s_moveState       = SBF_MOVE_IDLE;
 
     /* ── ② 规划推动序列（支持缓存复用; 含炸弹自动炸墙规划）── */
@@ -1024,16 +1344,20 @@ SBF_Error_t SBF_ExecutePushSequence(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX
         if (!PlanDispatch(grid, w, h, carStart, launchZone)) {
             s_phase = SBF_PHASE_ERROR;
             s_lastError = SBF_ERR_PLAN_FAILED;
+            PlanLogInput(grid, w, h, carStart, 1);
             Log(1, "[SBF] 规划失败\r\n");
             return s_lastError;
         }
         s_planCached = 1;
     }
-    if (s_plan.bombUsed)
-        Log(1, "[SBF] 规划: %d 箱, %d 步推动, 动用炸弹炸墙@(%d,%d)\r\n",
-            s_plan.boxCount, s_plan.pushCount,
-            s_plan.bombDetonatePos.x, s_plan.bombDetonatePos.y);
-    else
+    if (s_plan.bombUsed) {
+        Log(1, "[SBF] 规划: %d 箱, %d 步推动, 动用 %d 颗炸弹\r\n",
+            s_plan.boxCount, s_plan.pushCount, s_plan.bombCount);
+        for (uint8_t i = 0; i < s_plan.bombCount; i++)
+            Log(1, "[SBF]   炸弹 %d 引爆@(%d,%d)\r\n", i + 1,
+                s_plan.bombDetonatePositions[i].x,
+                s_plan.bombDetonatePositions[i].y);
+    } else
         Log(1, "[SBF] 规划: %d 箱, %d 步推动\r\n",
             s_plan.boxCount, s_plan.pushCount);
 
@@ -1047,7 +1371,7 @@ SBF_Error_t SBF_ExecutePushSequence(uint8_t grid[GRID_WIDTH_MAX][GRID_HEIGHT_MAX
 
     /* ── ④ 锁定航向 + 构建累计目标 + 启动第一段 ── */
     Heading_Lock();
-    MotionQueue_Build(s_motionQueue, totalSegs, DIR_UP);
+    MotionQueue_Build(s_motionQueue, totalSegs, s_currentHeading);
     MotionQueue_Begin();
 
     /* ── ⑤ 阻塞等待队列全部完成（Motor_Task 每 10ms 自动推进）── */
@@ -1188,6 +1512,20 @@ void SBF_Demo_Run_Level2(void)
 
     /* ── ④ 返回起点 + 规划 ── */
     WalkTo(carStart);
+
+    /* 识别期间 Face_Target 可能把车头转到任意方向。回正到发车朝向(0°),
+     * 使推箱阶段回到默认恒等映射, 且与 IMU/视觉的角度约定一致。
+     * (即便忘记回正, 运动层现在也会按 s_currentHeading 自动换算方向,
+     *  不会再走反; 回正只为姿态统一。)
+     * 注: Heading_Rotate 的参数按 Face_Target 的既有用法为绝对航向角,
+     *     0° = 发车初始车头; 若你的实现是相对角, 请改传 -当前航向角。 */
+    if (s_currentHeading != DIR_UP) {
+        Log(1, "[Sokoban] 车头回正 0°\r\n");
+        Heading_Rotate(0.0f);
+        while (IMU660RB_Is_Rotating())
+            vTaskDelay(pdMS_TO_TICKS(10));
+        s_currentHeading = DIR_UP;
+    }
 
     /* 直接求解到静态规划缓存 s_plan (SokobanPlan 约 4.5KB,
      * 原先开在任务栈上再整体拷贝, 既占栈又多一次大拷贝) */
@@ -1528,4 +1866,149 @@ void SBF_Demo_Bomb(void)
     else
         Log(0, "[Bomb] FAILED: 错误码=%d (开关关闭时死局属预期)\r\n", (int)err);
     Log(0, "[Bomb] ===== 演示结束 =====\r\n");
+}
+
+/* ================================================================
+ *  炸弹 Demo (Map3): 3 箱 + 3 目的地 + 3 炸弹 复杂关卡
+ *
+ *  来源: map3.txt — 16×12 网格
+ *
+ *  地图布局 (坐标 = (列x, 行y)):
+ *
+ *    列  0  1  2  3  4  5  6  7  8  9 10 11 12 13 14 15
+ *   行0  #  #  #  #  #  #  #  #  #  #  #  #  #  #  #  #
+ *    1  #  .  #  .  .  .  #  .  .  #  .  .  .  .  T  #   T=目的地1(14,1)
+ *    2  #  .  .  .  #  .  .  #  .  #  #  #  #  .  .  #
+ *    3  #  #  .  #  #  #  .  #  .  #  .  .  .  .  .  #
+ *    4  #  .  T  #  .  #  .  #  .  #  .  .  #  .  .  #   T=目的地2(2,4)
+ *    5  #  .  #  #  .  #  .  .  .  .  .  .  .  .  .  #
+ *    6  #  .  .  #  .  .  .  .  .  .  .  #  #  .  .  #
+ *    7  #  .  X  .  .  .  .  .  .  .  X  .  #  .  .  #   X=炸弹1(2,7) 炸弹2(10,7)
+ *    8  #  .  .  B  .  #  .  .  .  .  .  B  X  .  .  #   B=箱1(3,8) 箱2(11,8) X=炸弹3(12,8)
+ *    9  #  .  B  .  .  #  #  #  #  #  #  #  #  .  .  #   B=箱3(2,9)
+ *   10  #  .  .  .  .  #  T  .  .  .  .  .  .  .  .  #   T=目的地3(6,10)
+ *   11  #  #  #  #  #  #  #  #  #  #  #  #  #  #  #  #
+ *
+ *   C=小车起点(1,1) / 发车区(1,1)
+ *
+ *   符号: #墙  B箱  T目的地  X炸弹  C小车  .空地
+ *
+ *  看点:
+ *    ① Row 9 大横墙(列5-12)把场地左右隔开 → 不炸墙=死局
+ *    ② 炸弹1(2,7)挡在箱3(2,9)→目的地2(2,4)上行路径上
+ *    ③ 炸弹2(10,7)+炸弹3(12,8)夹在箱2(11,8)右侧区域
+ *    ④ 3 颗炸弹的分支限界搜索: 子集×顺序×引爆点 → 自动选最优
+ * ================================================================ */
+void SBF_Demo_Map3(void)
+{
+    uint8_t (*grid)[GRID_HEIGHT_MAX] = s_demoGrid;   /* 静态缓冲, 不占任务栈 */
+    SBF_GridInit(grid);
+
+    /* ── 边界墙体 ── */
+    for (uint8_t x = 0; x < GRID_WIDTH_MAX; x++) {
+        SBF_SetObstacle(grid, (GridPos){x, 0});
+        SBF_SetObstacle(grid, (GridPos){x, GRID_HEIGHT_MAX - 1});
+    }
+    for (uint8_t y = 0; y < GRID_HEIGHT_MAX; y++) {
+        SBF_SetObstacle(grid, (GridPos){0, y});
+        SBF_SetObstacle(grid, (GridPos){GRID_WIDTH_MAX - 1, y});
+    }
+
+    /* ── 内部墙体 ── */
+    /* Row 1: 散墙 */
+    SBF_SetObstacle(grid, (GridPos){2, 1});
+    SBF_SetObstacle(grid, (GridPos){6, 1});
+    SBF_SetObstacle(grid, (GridPos){9, 1});
+
+    /* Row 2: 散墙 + 横墙段 (9,2)-(12,2) */
+    SBF_SetObstacle(grid, (GridPos){4, 2});
+    SBF_SetObstacle(grid, (GridPos){7, 2});
+    {
+        uint8_t y = 2;
+        for (uint8_t x = 9; x <= 12; x++)
+            SBF_SetObstacle(grid, (GridPos){x, y});
+    }
+
+    /* Row 3: 散墙 */
+    SBF_SetObstacle(grid, (GridPos){1, 3});
+    SBF_SetObstacle(grid, (GridPos){3, 3});
+    SBF_SetObstacle(grid, (GridPos){4, 3});
+    SBF_SetObstacle(grid, (GridPos){5, 3});
+    SBF_SetObstacle(grid, (GridPos){7, 3});
+    SBF_SetObstacle(grid, (GridPos){9, 3});
+
+    /* Row 4: 散墙 */
+    SBF_SetObstacle(grid, (GridPos){3, 4});
+    SBF_SetObstacle(grid, (GridPos){5, 4});
+    SBF_SetObstacle(grid, (GridPos){7, 4});
+    SBF_SetObstacle(grid, (GridPos){9, 4});
+    SBF_SetObstacle(grid, (GridPos){12, 4});
+
+    /* Row 5: 散墙 */
+    SBF_SetObstacle(grid, (GridPos){2, 5});
+    SBF_SetObstacle(grid, (GridPos){3, 5});
+    SBF_SetObstacle(grid, (GridPos){5, 5});
+
+    /* Row 6: 散墙 */
+    SBF_SetObstacle(grid, (GridPos){3, 6});
+    SBF_SetObstacle(grid, (GridPos){11, 6});
+    SBF_SetObstacle(grid, (GridPos){12, 6});
+
+    /* Row 7: 单墙 */
+    SBF_SetObstacle(grid, (GridPos){12, 7});
+
+    /* Row 8: 单墙 */
+    SBF_SetObstacle(grid, (GridPos){5, 8});
+
+    /* Row 9: 大横墙 (5,9)-(12,9) — 把地图左右隔开的关键障碍 */
+    {
+        uint8_t y = 9;
+        for (uint8_t x = 5; x <= 12; x++)
+            SBF_SetObstacle(grid, (GridPos){x, y});
+    }
+
+    /* Row 10: 单墙 */
+    SBF_SetObstacle(grid, (GridPos){5, 10});
+
+    /* ── 3 目的地 ── */
+    {
+        GridPos t1 = {14, 1};  SBF_SetTarget(grid, t1);
+        GridPos t2 = {2, 4};   SBF_SetTarget(grid, t2);
+        GridPos t3 = {6, 10};  SBF_SetTarget(grid, t3);
+    }
+
+    /* ── 3 箱子 ── */
+    {
+        GridPos b1 = {3, 8};   SBF_SetBox(grid, b1);
+        GridPos b2 = {11, 8};  SBF_SetBox(grid, b2);
+        GridPos b3 = {2, 9};   SBF_SetBox(grid, b3);
+    }
+
+    /* ── 3 炸弹 ── */
+    {
+        GridPos x1 = {2, 7};   SBF_SetBomb(grid, x1);
+        GridPos x2 = {10, 7};  SBF_SetBomb(grid, x2);
+        GridPos x3 = {12, 8};  SBF_SetBomb(grid, x3);
+    }
+
+    /* ── 小车起点 + 发车区 ── */
+    GridPos carStart   = {1, 1};
+    GridPos launchZone = {1, 1};
+
+    Log(0, "[Map3] ===== 3炸弹 3箱 3目的地 复杂关卡 =====\r\n");
+    Log(0, "[Map3] 网格: 16×12, 1格=%ld脉冲\r\n", (long)g_config.gridCellPulses);
+    Log(0, "[Map3] 箱子: (3,8) (11,8) (2,9)  目的地: (14,1) (2,4) (6,10)\r\n");
+    Log(0, "[Map3] 炸弹: (2,7) (10,7) (12,8)  小车: (%d,%d)\r\n",
+        carStart.x, carStart.y);
+    Log(0, "[Map3] 关键障碍: Row9大横墙(5-12) + 散墙\r\n");
+    Log(0, "[Map3] 期望: 多炸弹分支限界 → 炸墙打通 → 3箱送达\r\n");
+
+    SBF_Error_t err = SBF_ExecutePushSequence(grid, GRID_WIDTH_MAX,
+                                              GRID_HEIGHT_MAX,
+                                              carStart, launchZone);
+    if (err == SBF_OK)
+        Log(0, "[Map3] SUCCESS: 3箱全部送达!\r\n");
+    else
+        Log(0, "[Map3] FAILED: 错误码=%d\r\n", (int)err);
+    Log(0, "[Map3] ===== 演示结束 =====\r\n");
 }

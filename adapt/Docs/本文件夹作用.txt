@@ -1,0 +1,11 @@
+本文件夹（adapt）按功能分层组织，源码与头文件放在同一功能子文件夹中：
+
+  Hardware/      硬件驱动层：PWM、Timer（PIT 定时中断）、Encoder（正交编码器采集）
+  Motion/        运动控制层：Motor（电机驱动 + 麦克纳姆轮运动学）、Straight_Drive（直线定点行驶，当前 #if 0 禁用）
+  Control/       控制算法层：PID（级联调度）、Fuzzy_Pid（模糊位置环）、Speed_PID（速度环）、IMU660RB（航向闭环）
+  Communication/ 通信与调试层：UART（UART4 参数通信）、wifi（WiFi TCP 通信与日志队列）、debug_config.h（调试打印开关）
+  Vision/        视觉感知层：Vision_Map（OpenART 视觉地图/位姿帧解析）
+  Docs/          相关文档与调试指南
+
+新增代码时，请按功能放入对应子文件夹，并在 IAR 工程（iar/program/rt1064.ewp）中把 .c/.h 加入相应分组。
+各子文件夹已加入 IAR 与 MDK 的头文件搜索路径，源码内部仍使用 #include "xxx.h" 的直接文件名方式。

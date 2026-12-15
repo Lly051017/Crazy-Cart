@@ -52,6 +52,7 @@
 #include "zf_common_typedef.h"
 #include "FreeRTOS.h"
 #include "queue.h"
+#include "debug_config.h"
 
 /*------------------------------------------------------------------------------------------------------------------
  *  用户配置宏定义
@@ -63,8 +64,14 @@
  * @note    修改为你实际使用的路由器或手机热点名称
  *          长度不超过 32 个字符
  */
-// #define WIFI_SSID               "aether"
-#define WIFI_SSID               "lly"
+/* 常用网络配置（当前启用 435）。以后切换时只需改 WIFI_SSID/WIFI_PASSWORD
+ * 指向的配置宏，不必重新查找密码。 */
+#define WIFI_PROFILE_435_SSID       "435"
+#define WIFI_PROFILE_435_PASSWORD   "435435435"
+#define WIFI_PROFILE_LLY_SSID       "lly"
+#define WIFI_PROFILE_LLY_PASSWORD   "p7krsest"
+
+#define WIFI_SSID                   WIFI_PROFILE_LLY_SSID
 
 /**
  * @def     WIFI_PASSWORD
@@ -72,8 +79,7 @@
  * @note    如果 WiFi 没有密码, 请将密码替换为 NULL
  *          长度不超过 64 个字符
  */
-// #define WIFI_PASSWORD           "LXsgdsb520"
-#define WIFI_PASSWORD           "p7krsest"
+#define WIFI_PASSWORD               WIFI_PROFILE_LLY_PASSWORD
 
 /**
  * @def     WIFI_RX_BUF_SIZE
@@ -142,7 +148,7 @@ extern wifi_frame_t wifi_rx_frame;
 /**
  * @var     wifi_log_queue
  * @brief   日志消息队列句柄
- * @details 各任务(生产者)调用 wifi_printf / wifi_log_callback 时, 把已格式化的
+ * @details 各任务(生产者)调用 wifi_printf 或 DEBUG_PRINTF 时, 把已格式化的
  *          日志字符串投递到本队列; Wifi_Task(消费者)统一取出并经 WiFi 发送。
  *          这样耗时的 UART 透传发送只发生在最低优先级的 Wifi_Task 中,
  *          不再阻塞电机/推箱子等控制逻辑任务。
@@ -278,7 +284,9 @@ uint8 wifi_send_floats(const float *data, uint8 count);
  *
  * @return  uint8   0: 已投递到日志队列(或队列满被丢弃); 1: 失败 (参数无效 / 格式化出错)
  *
- * @note    受 WIFI_DEBUG_ENABLE 总开关控制: 该宏为 0 时本函数编译为空操作。
+ * @note    本函数始终编译有效。如需全局控制输出通道, 请使用 DEBUG_PRINTF 宏
+ *          (定义于 debug_config.h), 它根据 DEBUG_MODE 自动路由到 printf(串口) /
+ *          wifi_printf(WiFi) / 空操作(关闭)。
  *
  * @note    本函数不直接发送, 而是把格式化后的字符串投递到日志队列(非阻塞),
  *          由 Wifi_Task 统一取出经 WiFi 发送。因此可在任意任务中安全调用,
@@ -288,24 +296,14 @@ uint8 wifi_send_floats(const float *data, uint8 count);
  *          连接前的调试请用 printf 走串口。
  *
  * @code
+ *          // 直接调用 (不受 DEBUG_MODE 影响)
  *          wifi_printf("enc=%d speed=%.2f\r\n", enc_val, speed);
+ *
+ *          // 推荐: 使用 DEBUG_PRINTF 宏 (由 DEBUG_MODE 控制输出通道)
+ *          DEBUG_PRINTF("enc=%d speed=%.2f\r\n", enc_val, speed);
  * @endcode
  */
 uint8 wifi_printf(const char *fmt, ...);
-
-/**
- * @brief   WiFi 日志回调, 注册给 SBF_SetLogCallback 后 SBF 日志自动走 WiFi
- *
- * @param   msg     [in] 已格式化的日志字符串
- *
- * @note    回调内部只把日志投递到队列(非阻塞), 真正的 WiFi 发送由 Wifi_Task 完成。
- *          因此即便 SBF Log() 在电机/推箱子任务中触发, 也不会阻塞这些任务。
- *
- * @code
- *          SBF_SetLogCallback(wifi_log_callback);   // WiFi 连接后调用
- * @endcode
- */
-void wifi_log_callback(const char *msg);
 
 #endif /* __WIFI_H__ */
 

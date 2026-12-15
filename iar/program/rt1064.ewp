@@ -363,7 +363,12 @@
                     <name>CCIncludePath2</name>
                     <state>$PROJ_DIR$\..\..\user\inc</state>
                     <state>$PROJ_DIR$\..\..\application</state>
-                    <state>$PROJ_DIR$\..\..\code</state>
+                    <state>$PROJ_DIR$\..\..\adapt</state>
+                    <state>$PROJ_DIR$\..\..\adapt\Hardware</state>
+                    <state>$PROJ_DIR$\..\..\adapt\Motion</state>
+                    <state>$PROJ_DIR$\..\..\adapt\Control</state>
+                    <state>$PROJ_DIR$\..\..\adapt\Communication</state>
+                    <state>$PROJ_DIR$\..\..\adapt\Vision</state>
                     <state>$PROJ_DIR$\..\..\..\libraries\sdk\startup\iar</state>
                     <state>$PROJ_DIR$\..\..\..\libraries\sdk\deceive</state>
                     <state>$PROJ_DIR$\..\..\..\libraries\sdk\drives</state>
@@ -1161,72 +1166,93 @@
         </file>
     </group>
     <group>
-        <name>code</name>
+        <name>Hardware</name>
         <file>
-            <name>$PROJ_DIR$\..\..\code\Encoder.c</name>
+            <name>$PROJ_DIR$\..\..\adapt\Hardware\Encoder.c</name>
         </file>
         <file>
-            <name>$PROJ_DIR$\..\..\code\Encoder.h</name>
+            <name>$PROJ_DIR$\..\..\adapt\Hardware\Encoder.h</name>
         </file>
         <file>
-            <name>$PROJ_DIR$\..\..\code\Fuzzy_Pid.c</name>
+            <name>$PROJ_DIR$\..\..\adapt\Hardware\PWM.c</name>
         </file>
         <file>
-            <name>$PROJ_DIR$\..\..\code\Fuzzy_Pid.h</name>
+            <name>$PROJ_DIR$\..\..\adapt\Hardware\PWM.h</name>
         </file>
         <file>
-            <name>$PROJ_DIR$\..\..\code\IMU660RB.c</name>
+            <name>$PROJ_DIR$\..\..\adapt\Hardware\Timer.c</name>
         </file>
         <file>
-            <name>$PROJ_DIR$\..\..\code\IMU660RB.h</name>
+            <name>$PROJ_DIR$\..\..\adapt\Hardware\Timer.h</name>
+        </file>
+    </group>
+    <group>
+        <name>Motion</name>
+        <file>
+            <name>$PROJ_DIR$\..\..\adapt\Motion\Motor.c</name>
         </file>
         <file>
-            <name>$PROJ_DIR$\..\..\code\Motor.c</name>
+            <name>$PROJ_DIR$\..\..\adapt\Motion\Motor.h</name>
         </file>
         <file>
-            <name>$PROJ_DIR$\..\..\code\Motor.h</name>
+            <name>$PROJ_DIR$\..\..\adapt\Motion\Straight_Drive.c</name>
         </file>
         <file>
-            <name>$PROJ_DIR$\..\..\code\PID.c</name>
+            <name>$PROJ_DIR$\..\..\adapt\Motion\Straight_Drive.h</name>
+        </file>
+    </group>
+    <group>
+        <name>Control</name>
+        <file>
+            <name>$PROJ_DIR$\..\..\adapt\Control\Fuzzy_Pid.c</name>
         </file>
         <file>
-            <name>$PROJ_DIR$\..\..\code\PID.h</name>
+            <name>$PROJ_DIR$\..\..\adapt\Control\Fuzzy_Pid.h</name>
         </file>
         <file>
-            <name>$PROJ_DIR$\..\..\code\PWM.c</name>
+            <name>$PROJ_DIR$\..\..\adapt\Control\IMU660RB.c</name>
         </file>
         <file>
-            <name>$PROJ_DIR$\..\..\code\PWM.h</name>
+            <name>$PROJ_DIR$\..\..\adapt\Control\IMU660RB.h</name>
         </file>
         <file>
-            <name>$PROJ_DIR$\..\..\code\Speed_PID.c</name>
+            <name>$PROJ_DIR$\..\..\adapt\Control\PID.c</name>
         </file>
         <file>
-            <name>$PROJ_DIR$\..\..\code\Speed_PID.h</name>
+            <name>$PROJ_DIR$\..\..\adapt\Control\PID.h</name>
         </file>
         <file>
-            <name>$PROJ_DIR$\..\..\code\Timer.c</name>
+            <name>$PROJ_DIR$\..\..\adapt\Control\Speed_PID.c</name>
         </file>
         <file>
-            <name>$PROJ_DIR$\..\..\code\Timer.h</name>
+            <name>$PROJ_DIR$\..\..\adapt\Control\Speed_PID.h</name>
+        </file>
+    </group>
+    <group>
+        <name>Communication</name>
+        <file>
+            <name>$PROJ_DIR$\..\..\adapt\Communication\debug_config.h</name>
         </file>
         <file>
-            <name>$PROJ_DIR$\..\..\code\UART.c</name>
+            <name>$PROJ_DIR$\..\..\adapt\Communication\UART.c</name>
         </file>
         <file>
-            <name>$PROJ_DIR$\..\..\code\UART.h</name>
+            <name>$PROJ_DIR$\..\..\adapt\Communication\UART.h</name>
         </file>
         <file>
-            <name>$PROJ_DIR$\..\..\code\Vision_Map.c</name>
+            <name>$PROJ_DIR$\..\..\adapt\Communication\wifi.c</name>
         </file>
         <file>
-            <name>$PROJ_DIR$\..\..\code\Vision_Map.h</name>
+            <name>$PROJ_DIR$\..\..\adapt\Communication\wifi.h</name>
+        </file>
+    </group>
+    <group>
+        <name>Vision</name>
+        <file>
+            <name>$PROJ_DIR$\..\..\adapt\Vision\Vision_Map.c</name>
         </file>
         <file>
-            <name>$PROJ_DIR$\..\..\code\wifi.c</name>
-        </file>
-        <file>
-            <name>$PROJ_DIR$\..\..\code\wifi.h</name>
+            <name>$PROJ_DIR$\..\..\adapt\Vision\Vision_Map.h</name>
         </file>
     </group>
     <group>

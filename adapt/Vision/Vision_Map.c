@@ -9,6 +9,7 @@
 
 #include "Vision_Map.h"
 #include "UART.h"
+#include "SBF_Car_Interface.h"
 
 /* ── 摄像头类型码 ── */
 #define CAM_EMPTY   0
@@ -24,6 +25,7 @@
 typedef enum {
     VM_WAIT_AA = 0,
     VM_WAIT_55,
+    VM_WAIT_5A,
     VM_ROWS,
     VM_COLS,
     VM_MAP,
@@ -33,13 +35,22 @@ typedef enum {
     VM_NHI,
     VM_NLO,
     VM_MOVES,
-    VM_CHK
+    VM_CHK,
+    VM_POSE_SEQ,
+    VM_POSE_XHI,
+    VM_POSE_XLO,
+    VM_POSE_YHI,
+    VM_POSE_YLO,
+    VM_POSE_HEAD,
+    VM_POSE_QUALITY,
+    VM_POSE_CHK
 } vm_state_t;
 
 #define VM_MAP_MAX (GRID_WIDTH_MAX * GRID_HEIGHT_MAX)   /* 16*12 = 192 */
 
 /* ── 模块内部状态 ── */
 static Vision_Map_t s_map;
+static Vision_Pose_t s_pose;
 
 static vm_state_t s_state;
 static uint8   s_rows, s_cols;
@@ -51,6 +62,9 @@ static uint16  s_nmoves;          /* 路径 move 字节数(只跳过)         */
 static uint16  s_mvidx;           /* move 已收计数                    */
 static uint8   s_chk;             /* 运行异或校验                     */
 static uint8   s_linebuf[VM_MAP_MAX];
+static uint8   s_pose_seq, s_pose_head, s_pose_quality;
+static uint16  s_pose_x, s_pose_y;
+static uint8   s_pose_chk;
 
 /* ── 工具: 收到合法帧后把缓存转成 SBF 网格 ── */
 static void vm_commit(void)
@@ -104,17 +118,49 @@ static void vm_commit(void)
     }
 }
 
+/* ── 工具: 提交 step7 实时位姿并转发给 SBF 闭环 ── */
+static void vp_commit(void)
+{
+    /* 地图到达后才接受位姿，且坐标必须仍在当前地图范围内。 */
+    if (!s_map.valid ||
+        s_pose_x >= (uint16)s_map.cols * 256u ||
+        s_pose_y >= (uint16)s_map.rows * 256u)
+        return;
+
+    s_pose.seq     = s_pose_seq;
+    s_pose.x_q8    = s_pose_x;
+    s_pose.y_q8    = s_pose_y;
+    s_pose.heading = s_pose_head;
+    s_pose.quality = s_pose_quality;
+    s_pose.frame_count++;
+    s_pose.valid = 1;
+
+    SBF_VisionPose_Update((int16_t)s_pose_x, (int16_t)s_pose_y,
+                          s_pose_head, s_pose_quality);
+}
+
 /* ── 喂一个字节进状态机; 刚解析出合法帧返回 1 ── */
 static uint8 vm_feed(uint8 b)
 {
     switch (s_state)
     {
     case VM_WAIT_AA:
-        if (b == 0xAA) s_state = VM_WAIT_55;
+        if      (b == 0xAA) s_state = VM_WAIT_55;
+        else if (b == 0xA5) s_state = VM_WAIT_5A;
         break;
 
     case VM_WAIT_55:
-        s_state = (b == 0x55) ? VM_ROWS : VM_WAIT_AA;
+        if      (b == 0x55) s_state = VM_ROWS;
+        else if (b == 0xAA) s_state = VM_WAIT_55;
+        else if (b == 0xA5) s_state = VM_WAIT_5A;
+        else                s_state = VM_WAIT_AA;
+        break;
+
+    case VM_WAIT_5A:
+        if      (b == 0x5A) s_state = VM_POSE_SEQ;
+        else if (b == 0xAA) s_state = VM_WAIT_55;
+        else if (b == 0xA5) s_state = VM_WAIT_5A;
+        else                s_state = VM_WAIT_AA;
         break;
 
     case VM_ROWS:
@@ -170,6 +216,51 @@ static uint8 vm_feed(uint8 b)
         s_state = VM_WAIT_AA;       /* 校验失败 → 丢弃 */
         break;
 
+    case VM_POSE_SEQ:
+        s_pose_seq = b;
+        s_pose_chk = b;
+        s_state = VM_POSE_XHI;
+        break;
+    case VM_POSE_XHI:
+        s_pose_x = (uint16)b << 8;
+        s_pose_chk ^= b;
+        s_state = VM_POSE_XLO;
+        break;
+    case VM_POSE_XLO:
+        s_pose_x |= b;
+        s_pose_chk ^= b;
+        s_state = VM_POSE_YHI;
+        break;
+    case VM_POSE_YHI:
+        s_pose_y = (uint16)b << 8;
+        s_pose_chk ^= b;
+        s_state = VM_POSE_YLO;
+        break;
+    case VM_POSE_YLO:
+        s_pose_y |= b;
+        s_pose_chk ^= b;
+        s_state = VM_POSE_HEAD;
+        break;
+    case VM_POSE_HEAD:
+        s_pose_head = b;
+        s_pose_chk ^= b;
+        s_state = VM_POSE_QUALITY;
+        break;
+    case VM_POSE_QUALITY:
+        s_pose_quality = b;
+        s_pose_chk ^= b;
+        s_state = VM_POSE_CHK;
+        break;
+    case VM_POSE_CHK:
+        if (b == s_pose_chk)
+        {
+            vp_commit();
+            s_state = VM_WAIT_AA;
+            return 1;
+        }
+        s_state = VM_WAIT_AA;
+        break;
+
     default:
         s_state = VM_WAIT_AA;
         break;
@@ -187,6 +278,13 @@ void Vision_Map_Init(void)
     s_map.carStart.x  = -1;
     s_map.carStart.y  = -1;
     s_map.heading     = 0xFF;
+    s_pose.valid       = 0;
+    s_pose.frame_count = 0;
+    s_pose.seq         = 0;
+    s_pose.x_q8        = 0;
+    s_pose.y_q8        = 0;
+    s_pose.heading     = 0xFF;
+    s_pose.quality     = 0;
 }
 
 uint8 Vision_Map_Poll(void)
@@ -208,4 +306,9 @@ uint8 Vision_Map_Ready(void)
 Vision_Map_t *Vision_Map_Get(void)
 {
     return &s_map;
+}
+
+Vision_Pose_t *Vision_Pose_Get(void)
+{
+    return &s_pose;
 }

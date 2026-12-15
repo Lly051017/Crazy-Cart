@@ -7,8 +7,8 @@
  * ───────────────────────────────────────────────────────────────────────
  *  职责
  * ───────────────────────────────────────────────────────────────────────
- *  本模块位于 Algorithm_Processor/SBF.c（纯路径算法）与 code/Motor.c /
- *  code/PID.c / code/IMU660RB.c（运动控制底层）之间，负责:
+ *  本模块位于 Algorithm_Processor/SBF.c（纯路径算法）与 adapt/Motion/Motor.c /
+ *  adapt/Control/PID.c / adapt/Control/IMU660RB.c（运动控制底层）之间，负责:
  *   ① 将 SBF 规划的推动序列 + 返回路径转换为电机控制指令
  *   ② 单格 / 多格网格移动的启动、周期更新、到位检测
  *   ③ 路径压缩（同方向连续格合并）
@@ -126,25 +126,26 @@ typedef struct {
     SBF_SegmentType_t type;     /**< 段类型: 行走 / 推箱 / 送达               */
 } SBF_MotionSegment;
 
+/** @brief 视觉闭环运行统计与最近一次校正状态 */
+typedef struct {
+    uint8_t  enabled;
+    uint8_t  poseValid;
+    uint32_t poseCount;
+    uint32_t appliedCount;
+    uint32_t rejectedCount;
+    int16_t  measuredXQ8;
+    int16_t  measuredYQ8;
+    int16_t  pathXQ8;
+    int16_t  pathYQ8;
+    int16_t  crossTrackErrorQ8;
+    int32_t  correctionPulses;
+} SBF_VisionStatus;
+
 /** @brief 最大路径段数（同 SBF_MAX_PATH） */
 #define SBF_MAX_SEGMENTS  220
 
 /* ═══════════════════════════════════════════════════════════════
- *  第三节: 日志回调（可插拔）
- * ═══════════════════════════════════════════════════════════════ */
-
-/**
- * @brief 日志回调函数类型
- * @param msg 日志字符串（以 \0 结尾）
- * @note  默认使用 printf; 可设为 UART/WiFi 发送函数
- */
-typedef void (*SBF_LogFn)(const char *msg);
-
-/** @brief 设置日志回调（默认 = printf） */
-void SBF_SetLogCallback(SBF_LogFn fn);
-
-/* ═══════════════════════════════════════════════════════════════
- *  第四节: 配置接口
+ *  第三节: 配置接口
  * ═══════════════════════════════════════════════════════════════ */
 
 /**
@@ -164,7 +165,7 @@ SBF_Config SBF_GetConfig(void);
 void SBF_SetBombEnabled(uint8_t on);
 
 /* ═══════════════════════════════════════════════════════════════
- *  第五节: 运动控制接口（Motor_Task 侧）
+ *  第四节: 运动控制接口（Motor_Task 侧）
  * ═══════════════════════════════════════════════════════════════ */
 
 /**
@@ -204,8 +205,26 @@ void SBF_GridMove_Wait(void);
  */
 void SBF_GridMove_Abort(void);
 
+/**
+ * @brief 开关 SBF 路径视觉闭环（默认关闭，由应用层在 step7 模式启用）
+ */
+void SBF_VisionClosedLoop_Enable(uint8_t on);
+
+/**
+ * @brief 提交 OpenART 实时位姿
+ * @param x_q8,y_q8 连续网格坐标, 1格=256
+ * @param heading   0上1右2下3左 / 0xFF未知
+ * @param quality   0..255, 闭环默认只接受双车标高质量帧
+ * @note 可从视觉接收任务调用；Motor_Task 会在下一控制周期原子式读取。
+ */
+void SBF_VisionPose_Update(int16_t x_q8, int16_t y_q8,
+                           uint8_t heading, uint8_t quality);
+
+/** @brief 获取视觉闭环统计快照 */
+SBF_VisionStatus SBF_VisionClosedLoop_GetStatus(void);
+
 /* ═══════════════════════════════════════════════════════════════
- *  第六节: 规划 & 执行接口（Sokoban_Task 侧）
+ *  第五节: 规划 & 执行接口（Sokoban_Task 侧）
  * ═══════════════════════════════════════════════════════════════ */
 
 /**
@@ -267,7 +286,7 @@ void SBF_InvalidatePlanCache(void);
 void SBF_RequestAbort(void);
 
 /* ═══════════════════════════════════════════════════════════════
- *  第七节: Demo 关卡（可扩展）
+ *  第六节: Demo 关卡（可扩展）
  * ═══════════════════════════════════════════════════════════════ */
 
 /**
@@ -316,5 +335,14 @@ void SBF_Demo_SimplePush(void);
  * 验证: 自动检测炸弹 → SBF_SolveAllWithBomb → 推炸弹/清墙/推箱子连续执行。
  */
 void SBF_Demo_Bomb(void);
+
+/**
+ * @brief 炸弹 Demo (Map3): 3 箱 + 3 目的地 + 3 炸弹 复杂关卡
+ *
+ * 来自 map3.txt: 16×12 网格, 大横墙把下半部左右隔开,
+ * 3 颗炸弹分别位于 (2,7)(10,7)(12,8), 需炸开关键墙体才能打通箱子路径。
+ * 验证: 多炸弹分支限界搜索 → 自动选最优引爆子集/顺序/引爆点 → 推箱送达。
+ */
+void SBF_Demo_Map3(void);
 
 #endif /* SBF_CAR_INTERFACE_H */

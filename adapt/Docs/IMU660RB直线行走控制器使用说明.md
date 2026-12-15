@@ -449,19 +449,19 @@ if (!in_deadband) {
 
 | 文件 | 类型 | 说明 |
 |---|---|---|
-| `code/Straight_Drive.h` | 头文件 | 直线行走模块接口，模式枚举，所有可调参数宏 |
-| `code/Straight_Drive.c` | 实现 | 级联/并联双模式状态机，三轴PID，Mecanum运动学 |
-| `code/IMU660RB.h` | 头文件 | 航向PID接口声明 |
-| `code/IMU660RB.c` | 实现 | IMU初始化，陀螺积分，变增益航向PID，速度环叠加输出 |
-| `code/PID.h` | 头文件 | 级联PID接口（通道ID定义，函数声明） |
-| `code/PID.c` | 实现 | 外环→内环级联计算，IMU差速叠加，电机驱动 |
-| `code/Fuzzy_Pid.h` | 头文件 | 模糊PD参数宏（死区、增益范围等） |
-| `code/Fuzzy_Pid.c` | 实现 | 模糊规则表，位置PD外环，同步停机机制 |
-| `code/Speed_PID.h` | 头文件 | 速度PID结构体定义 |
-| `code/Speed_PID.c` | 实现 | 增量式速度PID，零目标静默衰减 |
-| `code/Motor.h/.c` | 驱动 | 电机GPIO，Mecanum运动分解，`Motor_Set` |
-| `code/Encoder.h/.c` | 驱动 | 编码器初始化，`Encoder_Speed_PID_Update`，累计量维护 |
-| `code/PWM.h/.c` | 驱动 | PWM通道初始化 |
+| `adapt/Motion/Straight_Drive.h` | 头文件 | 直线行走模块接口，模式枚举，所有可调参数宏 |
+| `adapt/Motion/Straight_Drive.c` | 实现 | 级联/并联双模式状态机，三轴PID，Mecanum运动学 |
+| `adapt/Control/IMU660RB.h` | 头文件 | 航向PID接口声明 |
+| `adapt/Control/IMU660RB.c` | 实现 | IMU初始化，陀螺积分，变增益航向PID，速度环叠加输出 |
+| `adapt/Control/PID.h` | 头文件 | 级联PID接口（通道ID定义，函数声明） |
+| `adapt/Control/PID.c` | 实现 | 外环→内环级联计算，IMU差速叠加，电机驱动 |
+| `adapt/Control/Fuzzy_Pid.h` | 头文件 | 模糊PD参数宏（死区、增益范围等） |
+| `adapt/Control/Fuzzy_Pid.c` | 实现 | 模糊规则表，位置PD外环，同步停机机制 |
+| `adapt/Control/Speed_PID.h` | 头文件 | 速度PID结构体定义 |
+| `adapt/Control/Speed_PID.c` | 实现 | 增量式速度PID，零目标静默衰减 |
+| `adapt/Motion/Motor.h/.c` | 驱动 | 电机GPIO，Mecanum运动分解，`Motor_Set` |
+| `adapt/Hardware/Encoder.h/.c` | 驱动 | 编码器初始化，`Encoder_Speed_PID_Update`，累计量维护 |
+| `adapt/Hardware/PWM.h/.c` | 驱动 | PWM通道初始化 |
 | `libraries/.../zf_device_imu660rb.c/.h` | 底层 | 逐飞IMU660RB SPI驱动 |
 
 ---

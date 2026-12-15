@@ -72,11 +72,11 @@ RT1064 (Cortex-M7 @ 600MHz) 智能车在 16×12 网格地图上执行推箱子 (
 │  ├─ SBF_FindWalkPath BFS 自由行走最短路           │
 │  └─ SBF_BuildFacingSequence 识别朝向序列          │
 ├──────────────────┴──────────────────────────────┤
-│  code/Motor.c          code/PID.c                │
+│  adapt/Motion/Motor.c          adapt/Control/PID.c                │
 │  Car_Forward/Backward   Cascade_PID_Calculate    │
 │  Car_Left/Right         Fuzzy_PID_Is_Locked      │
 ├─────────────────────────────────────────────────┤
-│  code/IMU660RB.c                                 │
+│  adapt/Control/IMU660RB.c                                 │
 │  Heading_Lock / Update / Unlock                  │
 │  Heading_Rotate (原地旋转)                        │
 └─────────────────────────────────────────────────┘
@@ -236,7 +236,7 @@ s_planCached 标志:
 SBF_InvalidatePlanCache() → s_planCached=0  手动失效
 ```
 
-### 3.3 IMU 航向控制 (`code/IMU660RB.c`)
+### 3.3 IMU 航向控制 (`adapt/Control/IMU660RB.c`)
 
 #### 3.3.1 航向锁定（直线保持）
 
@@ -474,9 +474,9 @@ void Car_Turn_To_Heading(float target_deg)
 | FreeRTOS 应用层 | `application/App_FreeRTOS.c/.h` | ✅ 完成 |
 | main.c FreeRTOS 启动 | `user/src/main.c` | ✅ 修复 |
 | IAR 工程配置 | `iar/program/rt1064.ewp` | ✅ 添加 application 组 |
-| IMU 航向锁定 | `code/IMU660RB.c` | ✅ 完成 |
-| IMU 原地旋转 | `code/IMU660RB.c:534` | ✅ 完成 |
-| 级联 PID | `code/PID.c` | ✅ 完成 |
+| IMU 航向锁定 | `adapt/Control/IMU660RB.c` | ✅ 完成 |
+| IMU 原地旋转 | `adapt/Control/IMU660RB.c:534` | ✅ 完成 |
+| 级联 PID | `adapt/Control/PID.c` | ✅ 完成 |
 
 ### 7.2 待办
 
